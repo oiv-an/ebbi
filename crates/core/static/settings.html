@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="robots" content="noindex" />
+    <title>Ebbi</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <style>
+      :root {
+        --bg: var(--tg-theme-secondary-bg-color, #0f0f14);
+        --card: var(
+          --tg-theme-section-bg-color,
+          var(--tg-theme-bg-color, #1a1a22)
+        );
+        --text: var(--tg-theme-text-color, #f2f2f5);
+        --hint: var(--tg-theme-hint-color, #8b8b98);
+        --accent: var(--tg-theme-button-color, #7c5cff);
+        --danger: var(--tg-theme-destructive-text-color, #ff5a5f);
+        --ok: #34c759;
+        --line: rgba(128, 128, 140, 0.22);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 12px 12px calc(24px + env(safe-area-inset-bottom));
+        background: var(--bg);
+        color: var(--text);
+        font:
+          15px/1.35 -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          Roboto,
+          sans-serif;
+      }
+      h2 {
+        margin: 18px 8px 8px;
+        font-size: 13px;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: var(--hint);
+      }
+      .card {
+        background: var(--card);
+        border-radius: 14px;
+        overflow: hidden;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 11px 14px;
+        border-bottom: 1px solid var(--line);
+      }
+      .row:last-child {
+        border-bottom: 0;
+      }
+      .label {
+        flex: 0 0 34%;
+        min-width: 0;
+      }
+      .grow {
+        flex: 1;
+        min-width: 0;
+      }
+      .name {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .sub {
+        font-size: 12px;
+        color: var(--hint);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      select {
+        width: 100%;
+        padding: 8px 10px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--bg);
+        color: var(--text);
+        font: inherit;
+        appearance: none;
+      }
+      select {
+        transition: border-color 0.3s;
+      }
+      select.saved {
+        border-color: var(--ok);
+        box-shadow: 0 0 0 1px var(--ok);
+      }
+      select.failed {
+        border-color: var(--danger);
+        box-shadow: 0 0 0 1px var(--danger);
+      }
+      .mark {
+        flex: 0 0 18px;
+        text-align: center;
+        font-size: 16px;
+        color: var(--ok);
+        opacity: 0;
+        transition: opacity 0.3s;
+      }
+      .mark.on {
+        opacity: 1;
+      }
+      .mark.bad {
+        color: var(--danger);
+      }
+      .count {
+        font-size: 12px;
+        color: var(--hint);
+      }
+      button.del {
+        flex: 0 0 auto;
+        width: 34px;
+        height: 34px;
+        border: 0;
+        border-radius: 10px;
+        background: transparent;
+        color: var(--danger);
+        font-size: 18px;
+      }
+      button.del:disabled {
+        opacity: 0.35;
+      }
+      #status {
+        margin: 40px 0;
+        text-align: center;
+        color: var(--hint);
+      }
+      #version {
+        margin: 18px 0 0;
+        text-align: center;
+        font-size: 12px;
+        color: var(--hint);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="status">…</div>
+    <div id="root" hidden>
+      <h2 id="h-models"></h2>
+      <div class="card" id="models"></div>
+      <h2 id="h-topics"></h2>
+      <div class="card" id="topics"></div>
+      <div id="version"></div>
+    </div>
+    <script>
+      const tg = window.Telegram && window.Telegram.WebApp;
+      const initData = (tg && tg.initData) || "";
+      const ru = (
+        (tg &&
+          tg.initDataUnsafe &&
+          tg.initDataUnsafe.user &&
+          tg.initDataUnsafe.user.language_code) ||
+        navigator.language ||
+        ""
+      )
+        .toLowerCase()
+        .startsWith("ru");
+      const T = ru
+        ? {
+            models: "Модели",
+            topics: "Темы",
+            main: "Основная",
+            research: "Суб-агенты",
+            search: "Поиск",
+            answer_search: "Поиск-ответ",
+            stt: "Речь",
+            image: "Изображения",
+            off: "выкл",
+            del: "Удалить",
+            denied: "Нет доступа",
+            error: "Ошибка",
+          }
+        : {
+            models: "Models",
+            topics: "Topics",
+            main: "Main",
+            research: "Sub-agents",
+            search: "Search",
+            answer_search: "Answer search",
+            stt: "Speech",
+            image: "Images",
+            off: "off",
+            del: "Delete",
+            denied: "No access",
+            error: "Error",
+          };
+
+      const IMAGE = /image|flux|midjourney|recraft|imagen|dall|banana/i;
+      const SPEECH = /gigaam|whisper|transcribe|scribe/i;
+      const OTHER = /tts|eleven_|embedding|moderation/i;
+
+      function el(tag, cls, text) {
+        const e = document.createElement(tag);
+        if (cls) e.className = cls;
+        if (text !== undefined) e.textContent = text;
+        return e;
+      }
+
+      async function api(path, body) {
+        const r = await fetch("app/api/" + path, {
+          method: body ? "POST" : "GET",
+          headers: Object.assign(
+            { "x-init-data": initData },
+            body ? { "content-type": "application/json" } : {},
+          ),
+          body: body ? JSON.stringify(body) : undefined,
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || !j.ok)
+          throw new Error(
+            r.status === 401 ? T.denied : j.error || T.error + " " + r.status,
+          );
+        return j;
+      }
+
+      function choices(role, all) {
+        let list;
+        if (role === "image") list = all.filter((m) => IMAGE.test(m));
+        else if (role === "stt") list = all.filter((m) => SPEECH.test(m));
+        else
+          list = all.filter(
+            (m) => !IMAGE.test(m) && !SPEECH.test(m) && !OTHER.test(m),
+          );
+        return list.length ? list : all;
+      }
+
+      function modelRow(m, all) {
+        const row = el("div", "row");
+        row.append(el("div", "label name", T[m.role] || m.role));
+        const select = el("select");
+        const first = el("option", "", m.default || T.off);
+        first.value = "";
+        select.append(first);
+        if (m.value === m.default) m.value = "";
+        const list = choices(m.role, all).filter((id) => id !== m.default);
+        if (m.value && !list.includes(m.value)) list.unshift(m.value);
+        for (const id of list) {
+          const o = el("option", "", id);
+          o.value = id;
+          select.append(o);
+        }
+        select.value = m.value || "";
+        const mark = el("div", "mark");
+        let timer;
+        function flash(ok) {
+          clearTimeout(timer);
+          select.className = ok ? "saved" : "failed";
+          mark.textContent = ok ? "✓" : "✕";
+          mark.className = ok ? "mark on" : "mark on bad";
+          timer = setTimeout(() => {
+            select.className = "";
+            mark.className = "mark";
+          }, 2500);
+        }
+        select.onchange = async () => {
+          clearTimeout(timer);
+          select.className = "";
+          mark.className = "mark";
+          try {
+            await api("model", { role: m.role, model: select.value });
+            m.value = select.value;
+            flash(true);
+            if (tg && tg.HapticFeedback)
+              tg.HapticFeedback.notificationOccurred("success");
+          } catch (e) {
+            select.value = m.value || "";
+            flash(false);
+            if (tg && tg.HapticFeedback)
+              tg.HapticFeedback.notificationOccurred("error");
+          }
+        };
+        const wrap = el("div", "grow");
+        wrap.append(select);
+        row.append(wrap, mark);
+        return row;
+      }
+
+      function ask(text) {
+        return new Promise((done) => {
+          if (tg && tg.showConfirm && initData) tg.showConfirm(text, done);
+          else done(window.confirm(text));
+        });
+      }
+
+      function topicRow(t) {
+        const row = el("div", "row");
+        const info = el("div", "grow");
+        info.append(el("div", "name", t.name));
+        if (t.about) info.append(el("div", "sub", t.about));
+        row.append(info, el("div", "count", String(t.messages)));
+        const del = el("button", "del", "✕");
+        del.disabled = t.thread_id === 0;
+        del.onclick = async () => {
+          if (!(await ask(T.del + " «" + t.name + "»?"))) return;
+          del.disabled = true;
+          try {
+            await api("topic/delete", {
+              chat_id: t.chat_id,
+              thread_id: t.thread_id,
+            });
+            row.remove();
+          } catch (e) {
+            del.disabled = false;
+            if (tg && tg.showAlert && initData) tg.showAlert(e.message);
+            else window.alert(e.message);
+          }
+        };
+        row.append(del);
+        return row;
+      }
+
+      async function load() {
+        const status = document.getElementById("status");
+        try {
+          const s = await api("state");
+          document.getElementById("h-models").textContent = T.models;
+          document.getElementById("h-topics").textContent = T.topics;
+          document
+            .getElementById("models")
+            .replaceChildren(...s.models.map((m) => modelRow(m, s.available)));
+          document
+            .getElementById("topics")
+            .replaceChildren(...s.topics.map(topicRow));
+          document.getElementById("version").textContent = "Ebbi " + s.version;
+          status.hidden = true;
+          document.getElementById("root").hidden = false;
+        } catch (e) {
+          status.textContent = e.message;
+        }
+      }
+
+      if (tg) {
+        tg.ready();
+        tg.expand();
+      }
+      load();
+    </script>
+  </body>
+</html>

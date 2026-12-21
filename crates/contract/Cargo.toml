@@ -1,0 +1,12 @@
+[package]
+name = "ebbi-contract"
+version = "0.1.0"
+edition = "2024"
+authors = ["Ivan Olyanskiy"]
+license = "MIT"
+repository = "https://github.com/oiv-an/ebbi"
+description = "Tool contract between the Ebbi core and its module services"
+
+[dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"

@@ -1,0 +1,7 @@
+/target/
+/data/
+.env
+*.env
+!.env.example
+docker-compose.override.yml
+.DS_Store

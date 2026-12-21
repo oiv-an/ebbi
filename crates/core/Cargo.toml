@@ -1,0 +1,25 @@
+[package]
+name = "ebbi-core"
+version = "0.1.0"
+edition = "2024"
+authors = ["Ivan Olyanskiy"]
+license = "MIT"
+repository = "https://github.com/oiv-an/ebbi"
+description = "Ebbi: a small, fast personal AI agent with a Telegram interface"
+
+[dependencies]
+anyhow = "1.0.105"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json"] }
+base64 = "0.23.1"
+ebbi-contract = { version = "0.1.0", path = "../contract" }
+futures-util = "0.3.34"
+hmac = "0.13.0"
+hyper = { version = "1.13.1", default-features = false }
+hyper-util = { version = "0.1.22", default-features = false, features = ["tokio"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "stream", "multipart"] }
+resvg = "0.51.0"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "time", "fs", "sync", "signal", "net", "io-util"] }

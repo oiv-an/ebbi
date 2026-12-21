@@ -1,0 +1,736 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Ebbi — a small, fast personal AI agent</title>
+    <meta
+      name="description"
+      content="Ebbi is an open-source personal AI agent written in Rust: one small binary in Docker, Telegram as the interface, its own memory, database, scheduler, research agent and browser."
+    />
+    <meta name="theme-color" content="#07080d" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%237c5cff'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23fff'/%3E%3C/svg%3E"
+    />
+    <style>
+      :root {
+        --bg: #07080d;
+        --card: #10121b;
+        --line: #1f2333;
+        --text: #e9ebf5;
+        --dim: #8f96ad;
+        --a: #7c5cff;
+        --b: #22d3ee;
+        --c: #34d399;
+      }
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      html {
+        scroll-behavior: smooth;
+      }
+      body {
+        background: var(--bg);
+        color: var(--text);
+        font:
+          16px/1.6 ui-sans-serif,
+          system-ui,
+          -apple-system,
+          "Segoe UI",
+          Roboto,
+          sans-serif;
+        -webkit-font-smoothing: antialiased;
+        overflow-x: hidden;
+      }
+      a {
+        color: inherit;
+        text-decoration: none;
+      }
+      .glow {
+        position: fixed;
+        inset: 0;
+        z-index: -1;
+        pointer-events: none;
+        background:
+          radial-gradient(
+            700px 420px at 18% -8%,
+            rgba(124, 92, 255, 0.3),
+            transparent 70%
+          ),
+          radial-gradient(
+            620px 420px at 88% 6%,
+            rgba(34, 211, 238, 0.18),
+            transparent 70%
+          ),
+          radial-gradient(
+            800px 500px at 50% 110%,
+            rgba(52, 211, 153, 0.1),
+            transparent 70%
+          );
+      }
+      .wrap {
+        max-width: 1080px;
+        margin: 0 auto;
+        padding: 0 24px;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 22px 0;
+      }
+      .logo {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 700;
+        font-size: 18px;
+        letter-spacing: 0.2px;
+      }
+      .mark {
+        width: 28px;
+        height: 28px;
+        border-radius: 9px;
+        background: linear-gradient(135deg, var(--a), var(--b));
+        display: grid;
+        place-items: center;
+        box-shadow: 0 0 24px rgba(124, 92, 255, 0.55);
+      }
+      .mark i {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: #fff;
+        animation: pulse 2.6s ease-in-out infinite;
+      }
+      @keyframes pulse {
+        50% {
+          transform: scale(0.6);
+          opacity: 0.7;
+        }
+      }
+      .nav {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .lang {
+        background: none;
+        border: 1px solid var(--line);
+        color: var(--dim);
+        border-radius: 999px;
+        padding: 6px 12px;
+        font: inherit;
+        font-size: 13px;
+        cursor: pointer;
+      }
+      .lang:hover {
+        color: var(--text);
+        border-color: #343a55;
+      }
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        border-radius: 12px;
+        padding: 12px 20px;
+        font-weight: 600;
+        font-size: 15px;
+        border: 1px solid var(--line);
+        background: var(--card);
+        transition: 0.2s;
+      }
+      .btn:hover {
+        border-color: #3a4060;
+        transform: translateY(-1px);
+      }
+      .btn.pri {
+        border: 0;
+        background: linear-gradient(135deg, var(--a), #5b8cff);
+        box-shadow: 0 10px 30px -10px rgba(124, 92, 255, 0.8);
+      }
+      .btn.off {
+        opacity: 0.55;
+        pointer-events: none;
+      }
+      .btn svg {
+        width: 18px;
+        height: 18px;
+        fill: currentColor;
+      }
+      .hero {
+        padding: 72px 0 56px;
+        text-align: center;
+      }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        border: 1px solid var(--line);
+        background: rgba(16, 18, 27, 0.7);
+        border-radius: 999px;
+        padding: 6px 14px;
+        font-size: 13px;
+        color: var(--dim);
+      }
+      .pill b {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--c);
+        box-shadow: 0 0 10px var(--c);
+      }
+      h1 {
+        font-size: clamp(38px, 7vw, 76px);
+        line-height: 1.04;
+        letter-spacing: -0.03em;
+        margin: 22px auto 18px;
+        max-width: 900px;
+        font-weight: 800;
+      }
+      h1 span {
+        background: linear-gradient(100deg, #a996ff, var(--b) 60%, var(--c));
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+      .lead {
+        max-width: 680px;
+        margin: 0 auto 30px;
+        color: var(--dim);
+        font-size: clamp(16px, 2.2vw, 19px);
+      }
+      .cta {
+        display: flex;
+        gap: 12px;
+        justify-content: center;
+        flex-wrap: wrap;
+      }
+      .stats {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 1px;
+        background: var(--line);
+        border: 1px solid var(--line);
+        border-radius: 18px;
+        overflow: hidden;
+        margin: 56px 0 0;
+      }
+      .stats div {
+        background: var(--card);
+        padding: 22px 12px;
+      }
+      .stats strong {
+        display: block;
+        font-size: 26px;
+        letter-spacing: -0.02em;
+      }
+      .stats small {
+        color: var(--dim);
+        font-size: 13px;
+      }
+      section {
+        padding: 64px 0;
+      }
+      h2 {
+        font-size: clamp(26px, 4vw, 38px);
+        letter-spacing: -0.02em;
+        line-height: 1.15;
+        margin-bottom: 10px;
+      }
+      .sub {
+        color: var(--dim);
+        max-width: 640px;
+        margin-bottom: 34px;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 14px;
+      }
+      .card {
+        background:
+          linear-gradient(180deg, rgba(255, 255, 255, 0.035), transparent),
+          var(--card);
+        border: 1px solid var(--line);
+        border-radius: 18px;
+        padding: 22px;
+        transition: 0.25s;
+      }
+      .card:hover {
+        border-color: #39406a;
+        transform: translateY(-3px);
+      }
+      .ic {
+        width: 38px;
+        height: 38px;
+        border-radius: 11px;
+        display: grid;
+        place-items: center;
+        font-size: 19px;
+        background: rgba(124, 92, 255, 0.14);
+        margin-bottom: 14px;
+      }
+      .card h3 {
+        font-size: 17px;
+        margin-bottom: 6px;
+      }
+      .card p {
+        color: var(--dim);
+        font-size: 14.5px;
+      }
+      .split {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 28px;
+        align-items: center;
+      }
+      .chat {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 20px;
+        padding: 18px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .msg {
+        max-width: 86%;
+        padding: 10px 14px;
+        border-radius: 16px;
+        font-size: 14.5px;
+      }
+      .me {
+        align-self: flex-end;
+        background: linear-gradient(135deg, var(--a), #5b8cff);
+        border-bottom-right-radius: 5px;
+      }
+      .it {
+        align-self: flex-start;
+        background: #181b28;
+        border: 1px solid var(--line);
+        border-bottom-left-radius: 5px;
+      }
+      .tool {
+        align-self: flex-start;
+        font:
+          12.5px ui-monospace,
+          SFMono-Regular,
+          Menlo,
+          monospace;
+        color: var(--b);
+        padding: 2px 6px;
+      }
+      ul.list {
+        list-style: none;
+        display: grid;
+        gap: 12px;
+      }
+      ul.list li {
+        padding-left: 28px;
+        position: relative;
+        color: var(--dim);
+      }
+      ul.list li:before {
+        content: "";
+        position: absolute;
+        left: 4px;
+        top: 9px;
+        width: 9px;
+        height: 9px;
+        border-radius: 3px;
+        background: linear-gradient(135deg, var(--a), var(--b));
+      }
+      ul.list b {
+        color: var(--text);
+        font-weight: 600;
+      }
+      pre {
+        background: #0b0d14;
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        padding: 20px;
+        overflow: auto;
+        font:
+          13.5px/1.75 ui-monospace,
+          SFMono-Regular,
+          Menlo,
+          monospace;
+        color: #c9d0e6;
+      }
+      pre .c {
+        color: #5f6785;
+      }
+      footer {
+        border-top: 1px solid var(--line);
+        padding: 26px 0 40px;
+        color: var(--dim);
+        font-size: 14px;
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      @media (max-width: 860px) {
+        .grid {
+          grid-template-columns: 1fr 1fr;
+        }
+        .split {
+          grid-template-columns: 1fr;
+        }
+        .stats {
+          grid-template-columns: 1fr 1fr;
+        }
+      }
+      @media (max-width: 560px) {
+        .grid {
+          grid-template-columns: 1fr;
+        }
+        .hero {
+          padding: 44px 0 36px;
+        }
+        section {
+          padding: 44px 0;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="glow"></div>
+    <div class="wrap">
+      <header>
+        <a class="logo" href="/"
+          ><span class="mark"><i></i></span>Ebbi</a
+        >
+        <div class="nav">
+          <button class="lang" id="lang" type="button">RU</button>
+          <a
+            class="btn repo"
+            href="{{REPO_URL}}"
+            style="padding: 8px 14px; font-size: 14px"
+            ><svg viewBox="0 0 24 24">
+              <path
+                d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.25 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5z"
+              /></svg
+            ><span class="repo-t">GitHub</span></a
+          >
+        </div>
+      </header>
+
+      <div class="hero">
+        <span class="pill"
+          ><b></b
+          ><span data-ru="Открытый код · MIT · Rust"
+            >Open source · MIT · Rust</span
+          ></span
+        >
+        <h1>
+          <span data-ru="Личный ИИ-агент,">A personal AI agent</span><br /><span
+            data-ru="который живёт на твоём сервере"
+            >that lives on your server</span
+          >
+        </h1>
+        <p
+          class="lead"
+          data-ru="Эбби — маленький и быстрый агент на Rust. Один бинарник в Docker, Telegram вместо интерфейса. Она сама ведёт память, базу и расписание, ищет в интернете, запускает суб-агентов и управляет браузером."
+        >
+          Ebbi is a small, fast agent written in Rust. One binary in Docker,
+          Telegram as the interface. It keeps its own memory, database and
+          schedule, searches the web, runs sub-agents and drives a browser.
+        </p>
+        <div class="cta">
+          <a class="btn pri" href="#start" data-ru="Запустить за 2 минуты"
+            >Run it in 2 minutes</a
+          >
+          <a class="btn repo" href="{{REPO_URL}}"
+            ><svg viewBox="0 0 24 24">
+              <path
+                d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.25 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5z"
+              /></svg
+            ><span class="repo-t">GitHub</span></a
+          >
+        </div>
+        <div class="stats">
+          <div>
+            <strong>~3 MB</strong
+            ><small data-ru="памяти в простое">RAM when idle</small>
+          </div>
+          <div>
+            <strong>1</strong
+            ><small data-ru="бинарник, без рантайма">binary, no runtime</small>
+          </div>
+          <div>
+            <strong>SQLite</strong
+            ><small data-ru="вся база в одном файле"
+              >the whole database in a file</small
+            >
+          </div>
+          <div>
+            <strong>MIT</strong
+            ><small data-ru="свободная лицензия">free license</small>
+          </div>
+        </div>
+      </div>
+
+      <section>
+        <h2 data-ru="Что она умеет">What it can do</h2>
+        <p
+          class="sub"
+          data-ru="Всё работает из коробки. Модель сама решает, какие инструменты вызвать и сколько раз."
+        >
+          Everything works out of the box. The model decides which tools to call
+          and how many times.
+        </p>
+        <div class="grid">
+          <div class="card">
+            <div class="ic">💬</div>
+            <h3 data-ru="Telegram с темами">Telegram with topics</h3>
+            <p
+              data-ru="Каждая тема — отдельный разговор со своей историей и памятью. Новую тему Эбби называет сама и помнит, что где лежит."
+            >
+              Every topic is a separate conversation with its own history and
+              memory. Ebbi names new topics itself and knows where things live.
+            </p>
+          </div>
+          <div class="card">
+            <div class="ic">🧠</div>
+            <h3 data-ru="Память, которой она управляет">Self-managed memory</h3>
+            <p
+              data-ru="Связанные Markdown-файлы. Главный блок всегда в промпте, остальное она пишет, сжимает и перестраивает сама."
+            >
+              Linked Markdown files. The main block is always in the prompt; the
+              rest it writes, compresses and restructures on its own.
+            </p>
+          </div>
+          <div class="card">
+            <div class="ic">🗄️</div>
+            <h3 data-ru="Своя база и файлы">Own database and files</h3>
+            <p
+              data-ru="SQLite, где агент создаёт любые таблицы, и рабочая папка для заметок, проектов и всего, что он строит."
+            >
+              SQLite where the agent creates any tables, and a workspace folder
+              for notes, projects and whatever it builds.
+            </p>
+          </div>
+          <div class="card">
+            <div class="ic">🔎</div>
+            <h3 data-ru="Поиск и ресёрч">Search and research</h3>
+            <p
+              data-ru="Быстрый поиск одним вызовом. Для сложных вопросов — отдельный ресёрч-агент: несколько поисковиков параллельно, сверка источников, отчёт со ссылками."
+            >
+              Fast search in one call. For hard questions, a separate research
+              agent: several engines in parallel, cross-checked sources, a
+              report with links.
+            </p>
+          </div>
+          <div class="card">
+            <div class="ic">🧩</div>
+            <h3 data-ru="Суб-агенты">Sub-agents</h3>
+            <p
+              data-ru="Побочную работу она отдаёт суб-агентам с чистым контекстом. Несколько штук работают параллельно."
+            >
+              Side work goes to sub-agents with a fresh context. Several of them
+              run in parallel.
+            </p>
+          </div>
+          <div class="card">
+            <div class="ic">🌐</div>
+            <h3 data-ru="Браузер">Browser</h3>
+            <p
+              data-ru="Встроенный браузер для агентов. Ты видишь его экран и можешь вмешаться: логин, QR-код, капча."
+            >
+              Built-in browser made for agents. You can watch its screen and
+              take over: logins, QR codes, captchas.
+            </p>
+          </div>
+          <div class="card">
+            <div class="ic">🎙️</div>
+            <h3 data-ru="Голос">Voice</h3>
+            <p
+              data-ru="Голосовые, аудио и видеокружки распознаются и обрабатываются как обычный текст."
+            >
+              Voice messages, audio files and video notes are transcribed and
+              handled like text.
+            </p>
+          </div>
+          <div class="card">
+            <div class="ic">⏰</div>
+            <h3 data-ru="Расписание">Scheduler</h3>
+            <p
+              data-ru="Напоминания и повторяющиеся задачи агент ставит себе сам и выполняет в нужное время."
+            >
+              The agent sets reminders and recurring tasks for itself and runs
+              them on time.
+            </p>
+          </div>
+          <div class="card">
+            <div class="ic">🔌</div>
+            <h3 data-ru="MCP и HTTP API">MCP and HTTP API</h3>
+            <p
+              data-ru="Инструменты любого MCP-сервера подключаются одной строкой. К самой Эбби можно обращаться по HTTP с других устройств."
+            >
+              Tools of any MCP server plug in with one line. Other devices talk
+              to Ebbi itself over HTTP.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <div class="split">
+          <div>
+            <h2 data-ru="Маленькое ядро, остальное снаружи">
+              A small core, the rest outside
+            </h2>
+            <p
+              class="sub"
+              data-ru="Ядро не знает ничего лишнего. Поэтому оно быстро стартует и почти не ест память."
+            >
+              The core knows nothing extra. That is why it starts instantly and
+              uses almost no memory.
+            </p>
+            <ul class="list">
+              <li>
+                <b data-ru="Любая модель.">Any model.</b>
+                <span data-ru="Нужен только OpenAI-совместимый адрес и ключ."
+                  >All it needs is an OpenAI-compatible endpoint and a
+                  key.</span
+                >
+              </li>
+              <li>
+                <b data-ru="Только владелец.">Owner only.</b>
+                <span
+                  data-ru="Агент отвечает одному человеку. Остальные получают автоответ без вызова модели."
+                  >The agent answers one person. Everyone else gets an
+                  auto-reply with no model call.</span
+                >
+              </li>
+              <li>
+                <b data-ru="Модули отдельно.">Modules apart.</b>
+                <span
+                  data-ru="Новые инструменты — это отдельные сервисы. Ядро для них не пересобирается."
+                  >New tools are separate services. The core is not rebuilt for
+                  them.</span
+                >
+              </li>
+              <li>
+                <b data-ru="Данные твои.">Your data.</b>
+                <span
+                  data-ru="Память, база и файлы лежат в одной папке на твоём сервере."
+                  >Memory, database and files sit in one folder on your
+                  server.</span
+                >
+              </li>
+            </ul>
+          </div>
+          <div class="chat">
+            <div
+              class="msg me"
+              data-ru="Сравни три тарифа хостинга и напомни в пятницу продлить домен"
+            >
+              Compare three hosting plans and remind me on Friday to renew the
+              domain
+            </div>
+            <div class="tool">research → 4 engines · task_add → Fri 10:00</div>
+            <div
+              class="msg it"
+              data-ru="Готово. Отчёт с ценами и ссылками ниже, напоминание стоит на пятницу, 10:00."
+            >
+              Done. The report with prices and links is below, the reminder is
+              set for Friday, 10:00.
+            </div>
+            <div
+              class="msg me"
+              data-ru="Запомни: счета оплачиваю с рабочей карты"
+            >
+              Remember: I pay invoices with the work card
+            </div>
+            <div class="tool">fs_write → memory/user.md</div>
+            <div class="msg it" data-ru="Записала в память.">
+              Saved to memory.
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="start">
+        <h2 data-ru="Запуск">Quick start</h2>
+        <p
+          class="sub"
+          data-ru="Нужны Docker, токен бота от @BotFather, твой Telegram id и ключ к любой OpenAI-совместимой модели."
+        >
+          You need Docker, a bot token from @BotFather, your Telegram id and a
+          key for any OpenAI-compatible model.
+        </p>
+        <pre><span class="c"># EBBI_BOT_TOKEN, EBBI_OWNER_ID, EBBI_API_KEY</span>
+cp .env.example .env
+mkdir -p data && sudo chown 10001 data
+docker compose up -d --build</pre>
+      </section>
+
+      <footer>
+        <span
+          >Ebbi · MIT ·
+          <span data-ru="сделано Иваном Олянским"
+            >made by Ivan Olyanskiy</span
+          ></span
+        >
+        <span>v{{VERSION}}</span>
+      </footer>
+    </div>
+    <script>
+      (function () {
+        var soon = { en: "GitHub — soon", ru: "GitHub — скоро" },
+          lang = "en";
+        var els = [].slice.call(document.querySelectorAll("[data-ru]"));
+        els.forEach(function (e) {
+          e.setAttribute("data-en", e.textContent);
+        });
+        var repos = [].slice.call(document.querySelectorAll(".repo"));
+        var hasRepo =
+          repos.length && /^https?:/.test(repos[0].getAttribute("href"));
+        if (!hasRepo)
+          repos.forEach(function (a) {
+            a.classList.add("off");
+            a.removeAttribute("href");
+          });
+        function set(l) {
+          lang = l;
+          document.documentElement.lang = l;
+          els.forEach(function (e) {
+            e.textContent = e.getAttribute("data-" + l);
+          });
+          if (!hasRepo)
+            [].forEach.call(document.querySelectorAll(".repo-t"), function (e) {
+              e.textContent = soon[l];
+            });
+          document.getElementById("lang").textContent =
+            l === "ru" ? "EN" : "RU";
+          document.title =
+            l === "ru"
+              ? "Ebbi — маленький быстрый личный ИИ-агент"
+              : "Ebbi — a small, fast personal AI agent";
+          try {
+            localStorage.setItem("ebbi_lang", l);
+          } catch (e) {}
+        }
+        var saved = null;
+        try {
+          saved = localStorage.getItem("ebbi_lang");
+        } catch (e) {}
+        set(
+          saved ||
+            ((navigator.language || "").toLowerCase().indexOf("ru") === 0
+              ? "ru"
+              : "en"),
+        );
+        document.getElementById("lang").onclick = function () {
+          set(lang === "ru" ? "en" : "ru");
+        };
+      })();
+    </script>
+  </body>
+</html>

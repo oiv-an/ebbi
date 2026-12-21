@@ -1,0 +1,44 @@
+# Ebbi: the core and its browser in one container. Copy `.env.example` to `.env` next to this
+# file and fill it in; secrets live only there.
+# Start: `mkdir -p data && sudo chown 10001 data && docker compose up -d --build`
+services:
+  ebbi:
+    container_name: ebbi
+    build:
+      context: .
+      args:
+        NEO_VERSION: ${EBBI_NEO_VERSION:-latest}
+    image: local/ebbi:latest
+    restart: unless-stopped
+    init: false # the image runs tini itself
+    stop_grace_period: 20s
+    env_file: .env
+    environment:
+      EBBI_DATA_DIR: /data
+      EBBI_HTTP_PORT: "8787"
+      NEO_SCREEN: ${EBBI_BROWSER_SCREEN:-1280x800}
+    volumes:
+      # memory/, workspace/, system.db, data.db, CORE_REQUESTS.md (host folder owned by uid 10001)
+      - ./data:/data
+      # Browser profile, cookies, downloads: logins survive rebuilds.
+      - neo-data:/browser
+    ports:
+      # Local only. Put a reverse proxy with TLS in front for the API, the settings app and viewer links.
+      # The browser's MCP (9010) and viewer (6080) are never published: only the core reaches them.
+      - "127.0.0.1:${EBBI_PUBLISH_PORT:-8787}:8787"
+    shm_size: "1gb"
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 3G
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  neo-data:

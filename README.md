@@ -1,0 +1,355 @@
+<div align="center">
+
+# Ebbi
+
+[![English](https://img.shields.io/badge/lang-English-blue)](#english)
+[![Русский](https://img.shields.io/badge/%D1%8F%D0%B7%D1%8B%D0%BA-%D0%A0%D1%83%D1%81%D1%81%D0%BA%D0%B8%D0%B9-red)](#russian)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
+</div>
+
+<a id="english"></a>
+
+## English
+
+A small, fast personal AI agent in Rust. One binary in Docker, a Telegram bot as the interface, a few megabytes of memory when idle.
+
+### What it does
+
+- **Agent loop with tools**: the model calls tools as many times as the task needs, then answers.
+- **Telegram**: private chat or a forum group; every topic is a separate conversation with its own history and memory file.
+- **Self-managed memory**: linked Markdown files. The main block is always in the prompt; the agent writes and restructures the rest itself.
+- **Own database**: a SQLite file the agent fully controls (any tables).
+- **File workspace**: a folder for notes, projects and anything the agent builds.
+- **Web search**: one tool call returns a ready answer with sources.
+- **Voice**: voice messages, audio files and video notes are transcribed and handled like text (any Whisper-compatible endpoint, e.g. free Groq).
+- **Scheduler**: the agent sets reminders and recurring tasks for itself.
+- **MCP client**: tools of any MCP server (Streamable HTTP).
+- **Sub-agents**: side work in a fresh context; several run in parallel.
+- **Research agent**: several search engines, cross-checked sources, a report with links.
+- **Browser**: built into the image; a one-time link lets you watch it and take over.
+- **Settings app**: a Telegram Mini App: model for every job, topics.
+- **Pictures**: takes photos and albums, draws SVG, generates and edits pictures.
+- **Files**: writes reports and documents, sends them as Telegram documents.
+- **HTTP API**: other devices and services talk to the same agent.
+- **Modules**: extra tools as separate HTTP services, added without touching the core.
+
+### Quick start
+
+You need Docker with Compose, a bot token from [@BotFather](https://t.me/BotFather), your Telegram user id and a key for an OpenAI-compatible API.
+
+```sh
+cp .env.example .env        # EBBI_BOT_TOKEN, EBBI_OWNER_ID, EBBI_API_KEY, EBBI_MODEL
+mkdir -p data && sudo chown 10001 data
+docker compose up -d --build
+docker logs -f ebbi
+```
+
+Only the user from `EBBI_OWNER_ID` reaches the agent. Others get a fixed auto-reply once a day (no model call); in groups they are ignored.
+
+### Configuration
+
+Everything is set in `.env` (see `.env.example`).
+
+| Variable                   | Required | Meaning                                                                           |
+| -------------------------- | -------- | --------------------------------------------------------------------------------- |
+| `EBBI_BOT_TOKEN`           | yes      | Telegram bot token                                                                |
+| `EBBI_OWNER_ID`            | yes      | Telegram user id allowed to talk to the agent                                     |
+| `EBBI_API_KEY`             | yes      | Key for the model endpoint                                                        |
+| `EBBI_MODEL`               | yes      | Main model (`/chat/completions` with tool calls)                                  |
+| `EBBI_API_BASE_URL`        | no       | OpenAI-compatible base URL, default `https://api.openai.com/v1`                   |
+| `EBBI_SEARCH_MODEL`        | no       | Web search model (`/responses` + `web_search`); default `EBBI_MODEL`              |
+| `EBBI_STT_MODEL`           | no       | Speech recognition model, default `whisper-1`                                     |
+| `EBBI_STT_BASE_URL`        | no       | Separate endpoint for speech recognition (e.g. Groq); default `EBBI_API_BASE_URL` |
+| `EBBI_STT_API_KEY`         | no       | Key for that endpoint; default `EBBI_API_KEY`                                     |
+| `EBBI_RESEARCH_MODEL`      | no       | Sub-agents and the research agent; default `EBBI_MODEL`                           |
+| `EBBI_ANSWER_SEARCH_MODEL` | no       | Search model with built-in web access (e.g. `sonar-pro`); empty = off             |
+| `EXA_API_KEY`              | no       | Exa: semantic search for the research agent                                       |
+| `PARALLEL_API_KEY`         | no       | Parallel: search with long excerpts for the research agent                        |
+| `EBBI_OWNER_NAME`          | no       | How the agent calls you                                                           |
+| `EBBI_LANGUAGE`            | no       | Language of the answers; default: the language of your messages                   |
+| `EBBI_STRANGER_REPLY`      | no       | Auto-reply to other users; `off` = silent                                         |
+| `EBBI_GROUP_ID`            | no       | Forum group for new topics; default: the private chat                             |
+| `EBBI_MCP`                 | no       | MCP servers: `name=url,name2=url2`; token in `EBBI_MCP_<NAME>_KEY`                |
+| `EBBI_MODULES`             | no       | Comma-separated base URLs of module services                                      |
+| `EBBI_TZ_OFFSET_MIN`       | no       | Local time as UTC offset in minutes, default `0`                                  |
+| `EBBI_MAX_STEPS`           | no       | Model/tool rounds per message, default `40`                                       |
+| `EBBI_HISTORY_LIMIT`       | no       | Stored messages of a topic in the prompt, default `60`                            |
+| `EBBI_HTTP_KEY`            | no       | Bearer key of the HTTP API; empty = API off                                       |
+| `EBBI_PUBLISH_PORT`        | no       | Host port (bound to `127.0.0.1`), default `8787`                                  |
+| `EBBI_PUBLIC_URL`          | no       | Public https address: settings app, browser links                                 |
+| `EBBI_REPO_URL`            | no       | Repository link on the landing page                                               |
+| `EBBI_BROWSER`             | no       | `off` = no built-in browser                                                       |
+
+Model variables are defaults: the settings app changes the model of every job at run time. The endpoint must support `/chat/completions` with tool calls; without `/responses` or `/audio/transcriptions` only search or voice fails, the rest works.
+
+### Speech recognition
+
+Any endpoint with OpenAI-compatible `/audio/transcriptions`. [Groq](https://console.groq.com) runs Whisper fast and has a free tier:
+
+```env
+EBBI_STT_BASE_URL=https://api.groq.com/openai/v1
+EBBI_STT_API_KEY=<groq key>
+EBBI_STT_MODEL=whisper-large-v3-turbo
+```
+
+`whisper-large-v3` is slower and more accurate. The main model can stay on any other endpoint.
+
+### Topics
+
+Enable topics for the bot in BotFather; the agent creates them in the private chat with `topic_create`. A forum group is optional: add the bot as admin with the right to manage topics, send `/id` there, put the chat id into `EBBI_GROUP_ID`.
+
+A topic you open gets its name after the first message; your own name is kept. The agent keeps a one-line note per topic (`topic_list`, `topic_update`).
+
+Commands: `/id` shows chat and topic ids, `/reset` clears the history of the topic (memory stays).
+
+### Pictures and files
+
+- In: photos, image files, albums (one answer per album), saved to `workspace/inbox/`.
+- `send_image`: workspace pictures, several as an album; SVG is rendered to PNG.
+- `image_generate` / `image_edit`: the image model from the settings app (`/images/generations`, `/images/edits`); results in `workspace/images/`, sent automatically.
+- `image_view`: the model looks at a workspace picture.
+- `send_file`: workspace files as documents (up to 10, 50 MB each).
+
+### Settings app
+
+With an https `EBBI_PUBLIC_URL` the bot's menu button «Open» opens a Mini App at `<EBBI_PUBLIC_URL>/app`.
+
+- **Models**: one per job (main, research, search, answer search, speech, images) from your endpoint's `/models`. Stored in the database, applies to the next message.
+- **Topics**: notes and message counts; deleting removes the topic in Telegram with its history, tasks and memory file.
+
+Only the owner gets in: the core checks Telegram's signature, the data age (24 h) and the user id.
+
+### MCP servers
+
+`EBBI_MCP=name=url,...` (Streamable HTTP). Token: `EBBI_MCP_<NAME>_KEY`. Tools appear as `mcp_<name>_<tool>`. A server that is down is retried every minute. If a server accepts only its own `Host`, set `EBBI_MCP_<NAME>_HOST`. Images from tools go to the main model (up to 4 per call).
+
+### Sub-agents and research
+
+- `agent_run`: a sub-agent with the same file, database, search and MCP tools; no scheduling, topics or further sub-agents.
+- `research`: search tools only (`web_search` plus every configured engine), called in parallel; returns a report with sources.
+
+Both use `EBBI_RESEARCH_MODEL`.
+
+### Browser
+
+The image is built on [BrowserOS neo](https://github.com/browseros-ai/BrowserOS) (AGPL-3.0-or-later, `ghcr.io/browseros-ai/neo`) and wired in automatically as `mcp_browser_*`.
+
+- MCP (9010) and viewer (6080) listen inside the container only.
+- Profile and cookies: volume `neo-data`. The browser gets none of the agent's keys.
+- `EBBI_BROWSER=off`, `EBBI_BROWSER_SCREEN` (default `1280x800`), `EBBI_NEO_VERSION` (default `latest`).
+- `browser_link` (needs `EBBI_PUBLIC_URL`): `<EBBI_PUBLIC_URL>/view/<token>`, opens once within 10 minutes, session up to 2 hours. The reverse proxy must pass WebSocket upgrades.
+
+### HTTP API
+
+Set `EBBI_HTTP_KEY`, send it as `Authorization: Bearer <key>`. Calls run as the owner in the private chat; `thread_id` selects a topic.
+
+```sh
+curl -s http://127.0.0.1:8787/v1/ask \
+  -H "Authorization: Bearer $EBBI_HTTP_KEY" -H "Content-Type: application/json" \
+  -d '{"text": "what is on my list today?", "thread_id": 0}'
+# {"ok": true, "answer": "..."}
+
+curl -s http://127.0.0.1:8787/v1/voice \
+  -H "Authorization: Bearer $EBBI_HTTP_KEY" -H "x-file-name: note.ogg" \
+  --data-binary @note.ogg
+# {"ok": true, "text": "...", "answer": "..."}
+```
+
+For outside access put a TLS reverse proxy in front with a long read timeout.
+
+### Data
+
+`./data`: `memory/` (`MEMORY.md`, `categories/`, `topics/`), `workspace/`, `data.db` (agent's database), `system.db` (history, topics, tasks), `CORE_REQUESTS.md` (what the agent asks to add to its core). Back up this folder.
+
+### Checks and build
+
+```sh
+docker exec ebbi ebbi-core ask "what tools do you have?"
+docker exec ebbi ebbi-core stt /data/workspace/sample.ogg
+curl http://127.0.0.1:8787/health
+cargo build --release -p ebbi-core   # without Docker
+```
+
+### Modules
+
+A module is an HTTP service: `GET /manifest` returns its tools, `POST /call` runs one. Types: `crates/contract`. List base URLs in `EBBI_MODULES`.
+
+### License
+
+MIT © Ivan Olyanskiy. The bundled browser image keeps its own license (AGPL-3.0-or-later).
+
+---
+
+<a id="russian"></a>
+
+## Русский
+
+[↑ English](#english)
+
+Маленький быстрый персональный ИИ-агент на Rust. Один бинарник в Docker, интерфейс — бот в Telegram, в простое занимает несколько мегабайт памяти.
+
+### Что умеет
+
+- **Цикл агента с инструментами**: модель вызывает инструменты столько раз, сколько нужно задаче, потом отвечает.
+- **Telegram**: личный чат или форум-группа; каждая тема — отдельный разговор со своей историей и файлом памяти.
+- **Память под управлением агента**: связанные Markdown-файлы. Главный блок всегда в промпте, остальное агент пишет и перестраивает сам.
+- **Своя база**: файл SQLite, агент сам создаёт любые таблицы.
+- **Рабочая папка**: заметки, проекты и всё, что агент собирает.
+- **Веб-поиск**: один вызов возвращает готовый ответ с источниками.
+- **Голос**: голосовые, аудиофайлы и кружки распознаются и обрабатываются как текст (любой Whisper-совместимый сервис, например бесплатный Groq).
+- **Планировщик**: агент сам ставит себе напоминания и повторяющиеся задачи.
+- **MCP-клиент**: инструменты любого MCP-сервера (Streamable HTTP).
+- **Суб-агенты**: побочная работа в чистом контексте, несколько параллельно.
+- **Агент-исследователь**: несколько поисковиков, перекрёстная проверка, отчёт со ссылками.
+- **Браузер**: встроен в образ; одноразовая ссылка, чтобы посмотреть и взять управление.
+- **Приложение настроек**: Telegram Mini App: модель на каждую задачу, темы.
+- **Картинки**: принимает фото и альбомы, рисует SVG, генерирует и редактирует картинки.
+- **Файлы**: пишет отчёты и документы, отправляет их документами в Telegram.
+- **HTTP API**: другие устройства и сервисы говорят с тем же агентом.
+- **Модули**: дополнительные инструменты отдельными HTTP-сервисами, без правки ядра.
+
+### Быстрый старт
+
+Нужны Docker с Compose, токен бота от [@BotFather](https://t.me/BotFather), ваш Telegram user id и ключ OpenAI-совместимого API.
+
+```sh
+cp .env.example .env        # EBBI_BOT_TOKEN, EBBI_OWNER_ID, EBBI_API_KEY, EBBI_MODEL
+mkdir -p data && sudo chown 10001 data
+docker compose up -d --build
+docker logs -f ebbi
+```
+
+К агенту попадает только пользователь из `EBBI_OWNER_ID`. Остальным раз в сутки уходит фиксированный автоответ (без вызова модели); в группах они игнорируются.
+
+### Настройка
+
+Всё задаётся в `.env` (пример — `.env.example`).
+
+| Переменная                 | Обязательна | Назначение                                                                      |
+| -------------------------- | ----------- | ------------------------------------------------------------------------------- |
+| `EBBI_BOT_TOKEN`           | да          | Токен бота Telegram                                                             |
+| `EBBI_OWNER_ID`            | да          | Telegram user id, которому разрешено говорить с агентом                         |
+| `EBBI_API_KEY`             | да          | Ключ эндпоинта моделей                                                          |
+| `EBBI_MODEL`               | да          | Основная модель (`/chat/completions` с вызовом инструментов)                    |
+| `EBBI_API_BASE_URL`        | нет         | OpenAI-совместимый адрес, по умолчанию `https://api.openai.com/v1`              |
+| `EBBI_SEARCH_MODEL`        | нет         | Модель веб-поиска (`/responses` + `web_search`); иначе `EBBI_MODEL`             |
+| `EBBI_STT_MODEL`           | нет         | Модель распознавания речи, по умолчанию `whisper-1`                             |
+| `EBBI_STT_BASE_URL`        | нет         | Отдельный эндпоинт для распознавания (например Groq); иначе `EBBI_API_BASE_URL` |
+| `EBBI_STT_API_KEY`         | нет         | Ключ этого эндпоинта; иначе `EBBI_API_KEY`                                      |
+| `EBBI_RESEARCH_MODEL`      | нет         | Суб-агенты и исследователь; иначе `EBBI_MODEL`                                  |
+| `EBBI_ANSWER_SEARCH_MODEL` | нет         | Поисковая модель со встроенным доступом в сеть (например `sonar-pro`)           |
+| `EXA_API_KEY`              | нет         | Exa: семантический поиск для исследователя                                      |
+| `PARALLEL_API_KEY`         | нет         | Parallel: поиск с длинными выдержками для исследователя                         |
+| `EBBI_OWNER_NAME`          | нет         | Как агент к вам обращается                                                      |
+| `EBBI_LANGUAGE`            | нет         | Язык ответов; иначе язык ваших сообщений                                        |
+| `EBBI_STRANGER_REPLY`      | нет         | Автоответ чужим; `off` — молчать                                                |
+| `EBBI_GROUP_ID`            | нет         | Форум-группа для новых тем; иначе личный чат                                    |
+| `EBBI_MCP`                 | нет         | MCP-серверы: `name=url,name2=url2`; токен в `EBBI_MCP_<NAME>_KEY`               |
+| `EBBI_MODULES`             | нет         | Адреса модулей через запятую                                                    |
+| `EBBI_TZ_OFFSET_MIN`       | нет         | Местное время как смещение от UTC в минутах, по умолчанию `0`                   |
+| `EBBI_MAX_STEPS`           | нет         | Раундов модель/инструменты на сообщение, по умолчанию `40`                      |
+| `EBBI_HISTORY_LIMIT`       | нет         | Сообщений темы в промпте, по умолчанию `60`                                     |
+| `EBBI_HTTP_KEY`            | нет         | Bearer-ключ HTTP API; пусто — API выключен                                      |
+| `EBBI_PUBLISH_PORT`        | нет         | Порт на хосте (только `127.0.0.1`), по умолчанию `8787`                         |
+| `EBBI_PUBLIC_URL`          | нет         | Публичный https-адрес: приложение настроек, ссылки на браузер                   |
+| `EBBI_REPO_URL`            | нет         | Ссылка на репозиторий на лендинге                                               |
+| `EBBI_BROWSER`             | нет         | `off` — без встроенного браузера                                                |
+
+Переменные моделей — значения по умолчанию: приложение настроек меняет модель каждой задачи на ходу. Эндпоинт должен поддерживать `/chat/completions` с инструментами; без `/responses` или `/audio/transcriptions` не работает только поиск или голос.
+
+### Распознавание речи
+
+Подойдёт любой эндпоинт с OpenAI-совместимым `/audio/transcriptions`. [Groq](https://console.groq.com) быстро крутит Whisper и даёт бесплатный тариф:
+
+```env
+EBBI_STT_BASE_URL=https://api.groq.com/openai/v1
+EBBI_STT_API_KEY=<ключ groq>
+EBBI_STT_MODEL=whisper-large-v3-turbo
+```
+
+`whisper-large-v3` медленнее и точнее. Основная модель может оставаться на любом другом эндпоинте.
+
+### Темы
+
+Включите темы для бота в BotFather; агент создаёт их в личном чате через `topic_create`. Форум-группа не обязательна: добавьте бота админом с правом управлять темами, отправьте там `/id`, id чата — в `EBBI_GROUP_ID`.
+
+Тема, которую вы открыли, получает название после первого сообщения; ваше название сохраняется. Для каждой темы агент ведёт однострочную заметку (`topic_list`, `topic_update`).
+
+Команды: `/id` — id чата и темы, `/reset` — очистить историю темы (память остаётся).
+
+### Картинки и файлы
+
+- Вход: фото, файлы-картинки, альбомы (один ответ на альбом), сохраняются в `workspace/inbox/`.
+- `send_image`: картинки из рабочей папки, несколько — альбомом; SVG рендерится в PNG.
+- `image_generate` / `image_edit`: модель картинок из приложения настроек (`/images/generations`, `/images/edits`); результат в `workspace/images/`, отправляется сам.
+- `image_view`: модель смотрит на картинку из рабочей папки.
+- `send_file`: файлы из рабочей папки документами (до 10, по 50 МБ).
+
+### Приложение настроек
+
+При https-адресе в `EBBI_PUBLIC_URL` кнопка меню бота «Open» открывает Mini App по адресу `<EBBI_PUBLIC_URL>/app`.
+
+- **Модели**: по одной на задачу (основная, исследование, поиск, поиск с ответом, речь, картинки) из `/models` вашего эндпоинта. Хранится в базе, действует со следующего сообщения.
+- **Темы**: заметки и число сообщений; удаление убирает тему в Telegram вместе с историей, задачами и файлом памяти.
+
+Пускает только владельца: ядро проверяет подпись Telegram, возраст данных (24 ч) и user id.
+
+### MCP-серверы
+
+`EBBI_MCP=name=url,...` (Streamable HTTP). Токен: `EBBI_MCP_<NAME>_KEY`. Инструменты видны как `mcp_<name>_<tool>`. Недоступный сервер переподключается раз в минуту. Если сервер принимает только свой `Host`, задайте `EBBI_MCP_<NAME>_HOST`. Картинки от инструментов идут основной модели (до 4 за вызов).
+
+### Суб-агенты и исследование
+
+- `agent_run`: суб-агент с теми же инструментами файлов, базы, поиска и MCP; без планировщика, тем и своих суб-агентов.
+- `research`: только поисковые инструменты (`web_search` и все настроенные движки), вызываются параллельно; возвращает отчёт с источниками.
+
+Оба работают на `EBBI_RESEARCH_MODEL`.
+
+### Браузер
+
+Образ собран на [BrowserOS neo](https://github.com/browseros-ai/BrowserOS) (AGPL-3.0-or-later, `ghcr.io/browseros-ai/neo`) и подключается сам как `mcp_browser_*`.
+
+- MCP (9010) и просмотр (6080) слушают только внутри контейнера.
+- Профиль и куки: том `neo-data`. Ключи агента браузер не получает.
+- `EBBI_BROWSER=off`, `EBBI_BROWSER_SCREEN` (по умолчанию `1280x800`), `EBBI_NEO_VERSION` (по умолчанию `latest`).
+- `browser_link` (нужен `EBBI_PUBLIC_URL`): `<EBBI_PUBLIC_URL>/view/<token>`, открывается один раз в течение 10 минут, сессия до 2 часов. Обратный прокси должен пропускать WebSocket.
+
+### HTTP API
+
+Задайте `EBBI_HTTP_KEY` и передавайте его как `Authorization: Bearer <key>`. Вызовы идут от владельца в личный чат; `thread_id` выбирает тему.
+
+```sh
+curl -s http://127.0.0.1:8787/v1/ask \
+  -H "Authorization: Bearer $EBBI_HTTP_KEY" -H "Content-Type: application/json" \
+  -d '{"text": "что у меня сегодня в списке?", "thread_id": 0}'
+# {"ok": true, "answer": "..."}
+
+curl -s http://127.0.0.1:8787/v1/voice \
+  -H "Authorization: Bearer $EBBI_HTTP_KEY" -H "x-file-name: note.ogg" \
+  --data-binary @note.ogg
+# {"ok": true, "text": "...", "answer": "..."}
+```
+
+Для доступа снаружи поставьте обратный прокси с TLS и долгим таймаутом чтения.
+
+### Данные
+
+`./data`: `memory/` (`MEMORY.md`, `categories/`, `topics/`), `workspace/`, `data.db` (база агента), `system.db` (история, темы, задачи), `CORE_REQUESTS.md` (что агент просит добавить в ядро). Делайте бэкап этой папки.
+
+### Проверки и сборка
+
+```sh
+docker exec ebbi ebbi-core ask "какие у тебя инструменты?"
+docker exec ebbi ebbi-core stt /data/workspace/sample.ogg
+curl http://127.0.0.1:8787/health
+cargo build --release -p ebbi-core   # без Docker
+```
+
+### Модули
+
+Модуль — HTTP-сервис: `GET /manifest` отдаёт его инструменты, `POST /call` выполняет один. Типы: `crates/contract`. Адреса — в `EBBI_MODULES`.
+
+### Лицензия
+
+MIT © Ivan Olyanskiy. Образ встроенного браузера сохраняет свою лицензию (AGPL-3.0-or-later).
