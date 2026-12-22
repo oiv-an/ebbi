@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" role="img" aria-label="Ebbi, a personal AI agent in Rust">
+  <defs>
+    <linearGradient id="text" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#5b8cff"/>
+      <stop offset="1" stop-color="#a996ff"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#7c5cff" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#7c5cff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1200" height="300" rx="24" fill="#07080d"/>
+  <ellipse cx="960" cy="150" rx="240" ry="150" fill="url(#glow)"/>
+  <g fill="none" stroke="url(#text)" stroke-width="3">
+    <circle cx="960" cy="150" r="44"/>
+    <circle cx="960" cy="150" r="78" opacity="0.5"/>
+    <circle cx="960" cy="150" r="112" opacity="0.25"/>
+  </g>
+  <circle cx="960" cy="150" r="16" fill="#a996ff"/>
+  <circle cx="1038" cy="150" r="7" fill="#5b8cff"/>
+  <circle cx="904" cy="53" r="7" fill="#5b8cff"/>
+  <circle cx="921" cy="218" r="7" fill="#a996ff"/>
+  <g font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <text x="80" y="165" font-size="112" font-weight="700" fill="url(#text)">Ebbi</text>
+    <text x="84" y="220" font-size="30" fill="#c9d0e6">Personal AI agent in Rust</text>
+  </g>
+</svg>

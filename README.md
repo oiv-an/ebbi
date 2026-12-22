@@ -1,10 +1,13 @@
 <div align="center">
 
-# Ebbi
+<img src="docs/banner.svg" alt="Ebbi" width="100%">
 
-[![English](https://img.shields.io/badge/lang-English-blue)](#english)
-[![Русский](https://img.shields.io/badge/%D1%8F%D0%B7%D1%8B%D0%BA-%D0%A0%D1%83%D1%81%D1%81%D0%BA%D0%B8%D0%B9-red)](#russian)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-7c5cff)](LICENSE)
+![Rust](https://img.shields.io/badge/Rust-2024-5b8cff?logo=rust)
+![Docker](https://img.shields.io/badge/Docker-Compose-5b8cff?logo=docker&logoColor=white)
+![Telegram](https://img.shields.io/badge/Telegram-bot-5b8cff?logo=telegram&logoColor=white)
+
+**[English](#english)** · **[Русский](#russian)**
 
 </div>
 
@@ -16,26 +19,42 @@ A small, fast personal AI agent in Rust. One binary in Docker, a Telegram bot as
 
 ### What it does
 
-- **Agent loop with tools**: the model calls tools as many times as the task needs, then answers.
-- **Telegram**: private chat or a forum group; every topic is a separate conversation with its own history and memory file.
-- **Self-managed memory**: linked Markdown files. The main block is always in the prompt; the agent writes and restructures the rest itself.
-- **Own database**: a SQLite file the agent fully controls (any tables).
-- **File workspace**: a folder for notes, projects and anything the agent builds.
-- **Web search**: one tool call returns a ready answer with sources.
-- **Voice**: voice messages, audio files and video notes are transcribed and handled like text (any Whisper-compatible endpoint, e.g. free Groq).
-- **Scheduler**: the agent sets reminders and recurring tasks for itself.
-- **MCP client**: tools of any MCP server (Streamable HTTP). Send an address in the chat and the agent connects it itself; keys are entered in the settings app and stored encrypted.
-- **Sub-agents**: side work in a fresh context; several run in parallel.
-- **Research agent**: several search engines, cross-checked sources, a report with links.
-- **Browser**: built into the image; sends screenshots as a photo or a file; a one-time link lets you watch it and take over.
-- **Settings app**: a Telegram Mini App: model for every job, topics, MCP servers and their keys.
-- **Documents**: reads PDF, scans, DOCX and whole archives; keeps a searchable table per topic.
-- **Archive and recall**: every message is kept; the agent finds old conversations by words and by meaning, across topics.
-- **Restart-safe**: an answer interrupted by a restart is finished afterwards.
-- **Pictures**: takes photos and albums, draws SVG, generates and edits pictures.
-- **Files**: writes reports and documents, sends them as Telegram documents.
-- **HTTP API**: other devices and services talk to the same agent.
-- **Modules**: extra tools as separate HTTP services, added without touching the core.
+#### 💬 Talk
+
+<table>
+<tr><td width="200"><b>Telegram</b></td><td width="640">Private chat or a forum group; every topic is a separate conversation with its own history and memory</td></tr>
+<tr><td width="200"><b>Voice</b></td><td width="640">Voice messages, audio files and video notes are handled like text (any Whisper-compatible endpoint)</td></tr>
+<tr><td width="200"><b>Devices</b></td><td width="640">Glasses, a phone, a speaker or your own service talk to the same agent over the HTTP API</td></tr>
+<tr><td width="200"><b>Settings app</b></td><td width="640">Telegram Mini App: a model for every job, topics, MCP servers and their keys</td></tr>
+</table>
+
+#### 🧠 Remember
+
+<table>
+<tr><td width="200"><b>Memory</b></td><td width="640">Linked Markdown files; the agent writes and restructures them itself</td></tr>
+<tr><td width="200"><b>Archive and recall</b></td><td width="640">Every message is kept; old conversations are found by words and by meaning, across topics</td></tr>
+<tr><td width="200"><b>Documents</b></td><td width="640">PDF, scans, DOCX and whole archives, with a searchable table per topic</td></tr>
+<tr><td width="200"><b>Own database</b></td><td width="640">A SQLite file where the agent creates any tables it needs</td></tr>
+</table>
+
+#### ⚡ Work
+
+<table>
+<tr><td width="200"><b>Agent loop</b></td><td width="640">Calls tools as many times as the task needs, then answers</td></tr>
+<tr><td width="200"><b>Search and research</b></td><td width="640">Quick answers with sources, or a cross-checked report from several search engines</td></tr>
+<tr><td width="200"><b>Browser</b></td><td width="640">Built into the image; sends screenshots, a one-time link lets you watch and take over</td></tr>
+<tr><td width="200"><b>Sub-agents</b></td><td width="640">Side work in a fresh context, several in parallel</td></tr>
+<tr><td width="200"><b>Scheduler</b></td><td width="640">Sets reminders and recurring tasks for itself</td></tr>
+<tr><td width="200"><b>Pictures and files</b></td><td width="640">Takes photos and albums, draws SVG, generates and edits pictures, sends reports as files</td></tr>
+<tr><td width="200"><b>Restart-safe</b></td><td width="640">An answer interrupted by a restart is finished afterwards</td></tr>
+</table>
+
+#### 🔌 Extend
+
+<table>
+<tr><td width="200"><b>MCP</b></td><td width="640">Send a server address in the chat and the agent connects it; keys are stored encrypted</td></tr>
+<tr><td width="200"><b>Modules</b></td><td width="640">Extra tools as separate HTTP services, without touching the core</td></tr>
+</table>
 
 ### Quick start
 
@@ -50,7 +69,22 @@ docker logs -f ebbi
 
 Only the user from `EBBI_OWNER_ID` reaches the agent. Others get a fixed auto-reply once a day (no model call); in groups they are ignored.
 
-### Configuration
+### How it works
+
+```mermaid
+flowchart LR
+    TG[Telegram] --> CORE
+    DEV[Voice devices<br/>HTTP API] --> CORE
+    CORE[Ebbi core<br/>Rust] --> LLM[OpenAI-compatible<br/>models]
+    CORE --> DATA[(Memory, archive,<br/>documents)]
+    CORE --> BR[Built-in browser]
+    CORE --> EXT[MCP servers<br/>and modules]
+```
+
+### Setup
+
+<details>
+<summary><b>Configuration</b></summary>
 
 Everything is set in `.env` (see `.env.example`).
 
@@ -92,7 +126,10 @@ Everything is set in `.env` (see `.env.example`).
 
 Model variables are defaults: the settings app changes the model of every job at run time. The endpoint must support `/chat/completions` with tool calls; without `/responses` or `/audio/transcriptions` only search or voice fails, the rest works.
 
-### Speech recognition
+</details>
+
+<details>
+<summary><b>Speech recognition</b></summary>
 
 Any endpoint with OpenAI-compatible `/audio/transcriptions`. [Groq](https://console.groq.com) runs Whisper fast and has a free tier:
 
@@ -104,7 +141,44 @@ EBBI_STT_MODEL=whisper-large-v3-turbo
 
 `whisper-large-v3` is slower and more accurate. The main model can stay on any other endpoint.
 
-### Topics
+</details>
+
+<details>
+<summary><b>Settings app</b></summary>
+
+With an https `EBBI_PUBLIC_URL` the bot's menu button «Open» opens a Mini App at `<EBBI_PUBLIC_URL>/app`.
+
+- **Models**: one per job (main, research, search, answer search, documents, speech, images) from your endpoint's `/models`. Stored in the database, applies to the next message.
+- **MCP servers**: the list of connected servers; enter a key or remove a server added from the chat. Servers from `.env` are changed only there.
+- **Topics**: notes and message counts; deleting removes the topic in Telegram with its history, tasks, document records and memory file; the archive keeps the conversation.
+
+Only the owner gets in: the core checks Telegram's signature, the data age (24 h) and the user id.
+
+</details>
+
+<details>
+<summary><b>Data</b></summary>
+
+`./data`: `memory/` (`MEMORY.md`, `categories/`, `topics/`), `workspace/`, `data.db` (agent's database), `system.db` (history, archive, topics, documents, tasks), `CORE_REQUESTS.md` (what the agent asks to add to its core). Back up this folder.
+
+</details>
+
+<details>
+<summary><b>Checks and build</b></summary>
+
+```sh
+docker exec ebbi ebbi-core ask "what tools do you have?"
+docker exec ebbi ebbi-core stt /data/workspace/sample.ogg
+curl http://127.0.0.1:8787/health
+cargo build --release -p ebbi-core   # without Docker
+```
+
+</details>
+
+### Features in detail
+
+<details>
+<summary><b>Topics</b></summary>
 
 Enable topics for the bot in BotFather; the agent creates them in the private chat with `topic_create`. A forum group is optional: add the bot as admin with the right to manage topics, send `/id` there, put the chat id into `EBBI_GROUP_ID`.
 
@@ -112,7 +186,10 @@ A topic you open gets its name after the first message; your own name is kept. T
 
 Commands: `/id` shows chat and topic ids, `/reset` clears the history of the topic (memory and the archive stay).
 
-### Archive and recall
+</details>
+
+<details>
+<summary><b>Archive and recall</b></summary>
 
 - Every message is kept in a permanent archive in `system.db`; `/reset` and topic deletion do not erase it. To erase it, delete rows from the database.
 - In the background conversations are split into blocks by subject: title, summary, facts (decisions, names, amounts, dates). Facts of blocks that no longer fit into the prompt stay in the prompt of their topic, up to 6,000 characters.
@@ -120,7 +197,10 @@ Commands: `/id` shows chat and topic ids, `/reset` clears the history of the top
 - A topic is indexed after 40 new messages or 30 quiet minutes; newer messages are found by words. Keep `EBBI_HISTORY_LIMIT` above 40.
 - Splitting and the archivist use `EBBI_RESEARCH_MODEL`. With `EBBI_EMBED_MODEL` set, message and document texts are sent to that model too.
 
-### Pictures and files
+</details>
+
+<details>
+<summary><b>Pictures and files</b></summary>
 
 - In: photos, image files, albums (one answer per album), saved to `workspace/inbox/`.
 - In: documents: PDF, scans (PNG, JPEG, TIFF, HEIC), DOCX, ODT, PPTX and archives with them (zip, rar, 7z, tar). They are recognized and described by the documents model and kept as a table per topic: type, title, persons, description, full text. The files stay in Telegram (`file_id`), not on the server; contents of an archive are sent to the topic. The agent sees the table and opens full texts on demand.
@@ -132,32 +212,20 @@ Commands: `/id` shows chat and topic ids, `/reset` clears the history of the top
 - `image_view`: the model looks at a workspace picture.
 - `send_file`: workspace files as documents (up to 10, 50 MB each).
 
-### Settings app
+</details>
 
-With an https `EBBI_PUBLIC_URL` the bot's menu button «Open» opens a Mini App at `<EBBI_PUBLIC_URL>/app`.
-
-- **Models**: one per job (main, research, search, answer search, documents, speech, images) from your endpoint's `/models`. Stored in the database, applies to the next message.
-- **MCP servers**: the list of connected servers; enter a key or remove a server added from the chat. Servers from `.env` are changed only there.
-- **Topics**: notes and message counts; deleting removes the topic in Telegram with its history, tasks, document records and memory file; the archive keeps the conversation.
-
-Only the owner gets in: the core checks Telegram's signature, the data age (24 h) and the user id.
-
-### MCP servers
-
-`EBBI_MCP=name=url,...` (Streamable HTTP). Token: `EBBI_MCP_<NAME>_KEY`. Tools appear as `mcp_<name>_<tool>`. A server that is down is retried every minute. If a server accepts only its own `Host`, set `EBBI_MCP_<NAME>_HOST`. Images from tools (browser screenshots) go to the main model (up to 4 per call) and are kept in `workspace/screenshots/` for 7 days, so the agent can send them as a photo or a file.
-
-The agent also connects servers itself: send it an `https://` address in the chat. Tools: `mcp_add`, `mcp_list`, `mcp_remove`. Keys are entered only in the settings app (section MCP), where servers can also be removed. They are stored in `system.db` encrypted with AES-256-GCM; the encryption key is derived from the bot token, so after changing the token enter them again.
-
-A key is sent as `Authorization: Bearer <key>`; OAuth is not supported.
-
-### Sub-agents and research
+<details>
+<summary><b>Sub-agents and research</b></summary>
 
 - `agent_run`: a sub-agent with the same file, database, search and MCP tools; no scheduling, topics or further sub-agents.
 - `research`: search tools only (`web_search` plus every configured engine), called in parallel; returns a report with sources.
 
 Both use `EBBI_RESEARCH_MODEL`.
 
-### Browser
+</details>
+
+<details>
+<summary><b>Browser</b></summary>
 
 The image is built on [BrowserOS neo](https://github.com/browseros-ai/BrowserOS) (AGPL-3.0-or-later, `ghcr.io/browseros-ai/neo`) and wired in automatically as `mcp_browser_*`.
 
@@ -166,7 +234,23 @@ The image is built on [BrowserOS neo](https://github.com/browseros-ai/BrowserOS)
 - `EBBI_BROWSER=off`, `EBBI_BROWSER_SCREEN` (default `1280x800`), `EBBI_NEO_VERSION` (default `latest`).
 - `browser_link` (needs `EBBI_PUBLIC_URL`): `<EBBI_PUBLIC_URL>/view/<token>`, opens once within 10 minutes, session up to 2 hours. The reverse proxy must pass WebSocket upgrades.
 
-### HTTP API
+</details>
+
+### Integrations
+
+<details>
+<summary><b>MCP servers</b></summary>
+
+`EBBI_MCP=name=url,...` (Streamable HTTP). Token: `EBBI_MCP_<NAME>_KEY`. Tools appear as `mcp_<name>_<tool>`. A server that is down is retried every minute. If a server accepts only its own `Host`, set `EBBI_MCP_<NAME>_HOST`. Images from tools (browser screenshots) go to the main model (up to 4 per call) and are kept in `workspace/screenshots/` for 7 days, so the agent can send them as a photo or a file.
+
+The agent also connects servers itself: send it an `https://` address in the chat. Tools: `mcp_add`, `mcp_list`, `mcp_remove`. Keys are entered only in the settings app (section MCP), where servers can also be removed. They are stored in `system.db` encrypted with AES-256-GCM; the encryption key is derived from the bot token, so after changing the token enter them again.
+
+A key is sent as `Authorization: Bearer <key>`; OAuth is not supported.
+
+</details>
+
+<details>
+<summary><b>HTTP API</b></summary>
 
 Set `EBBI_HTTP_KEY`, send it as `Authorization: Bearer <key>`. Calls run as the owner in the private chat; `thread_id` selects a topic.
 
@@ -184,7 +268,10 @@ curl -s http://127.0.0.1:8787/v1/voice \
 
 For outside access put a TLS reverse proxy in front with a long read timeout.
 
-### Voice devices
+</details>
+
+<details>
+<summary><b>Voice devices</b></summary>
 
 Any device that can send an HTTP request can talk to Ebbi: smart glasses, a phone, a speaker, a watch. With the topic set to `auto` the agent continues the last conversation, moves to another topic when the subject changes, or creates a new one. The phrase, the picture and the answer also appear in that Telegram topic, without a notification. Answers are kept short for small screens.
 
@@ -208,22 +295,14 @@ curl -s http://127.0.0.1:8787/v1/speech \
 
 `/v1/speech` needs `EBBI_TTS_MODEL`; links and Markdown marks are not read aloud. Answers may take minutes when the agent uses tools: set a long client timeout.
 
-### Data
+</details>
 
-`./data`: `memory/` (`MEMORY.md`, `categories/`, `topics/`), `workspace/`, `data.db` (agent's database), `system.db` (history, archive, topics, documents, tasks), `CORE_REQUESTS.md` (what the agent asks to add to its core). Back up this folder.
-
-### Checks and build
-
-```sh
-docker exec ebbi ebbi-core ask "what tools do you have?"
-docker exec ebbi ebbi-core stt /data/workspace/sample.ogg
-curl http://127.0.0.1:8787/health
-cargo build --release -p ebbi-core   # without Docker
-```
-
-### Modules
+<details>
+<summary><b>Modules</b></summary>
 
 A module is an HTTP service: `GET /manifest` returns its tools, `POST /call` runs one. Types: `crates/contract`. List base URLs in `EBBI_MODULES`.
+
+</details>
 
 ### License
 
@@ -235,32 +314,46 @@ MIT © Ivan Olyanskiy. The bundled browser image keeps its own license (AGPL-3.0
 
 ## Русский
 
-[↑ English](#english)
-
 Маленький быстрый персональный ИИ-агент на Rust. Один бинарник в Docker, интерфейс — бот в Telegram, в простое занимает несколько мегабайт памяти.
 
 ### Что умеет
 
-- **Цикл агента с инструментами**: модель вызывает инструменты столько раз, сколько нужно задаче, потом отвечает.
-- **Telegram**: личный чат или форум-группа; каждая тема — отдельный разговор со своей историей и файлом памяти.
-- **Память под управлением агента**: связанные Markdown-файлы. Главный блок всегда в промпте, остальное агент пишет и перестраивает сам.
-- **Своя база**: файл SQLite, агент сам создаёт любые таблицы.
-- **Рабочая папка**: заметки, проекты и всё, что агент собирает.
-- **Веб-поиск**: один вызов возвращает готовый ответ с источниками.
-- **Голос**: голосовые, аудиофайлы и кружки распознаются и обрабатываются как текст (любой Whisper-совместимый сервис, например бесплатный Groq).
-- **Планировщик**: агент сам ставит себе напоминания и повторяющиеся задачи.
-- **MCP-клиент**: инструменты любого MCP-сервера (Streamable HTTP). Пришлите адрес в чат, и агент подключит его сам; ключи вводятся в приложении настроек и хранятся зашифрованными.
-- **Суб-агенты**: побочная работа в чистом контексте, несколько параллельно.
-- **Агент-исследователь**: несколько поисковиков, перекрёстная проверка, отчёт со ссылками.
-- **Браузер**: встроен в образ; присылает скриншоты как фото или файлом; одноразовая ссылка, чтобы посмотреть и взять управление.
-- **Приложение настроек**: Telegram Mini App: модель на каждую задачу, темы, MCP-серверы и их ключи.
-- **Документы**: читает PDF, сканы, DOCX и целые архивы; для каждой темы ведёт таблицу с поиском.
-- **Архив и воспоминания**: хранит все сообщения; находит старые разговоры по словам и по смыслу, в том числе из других тем.
-- **Перезапуск без потерь**: ответ, прерванный перезапуском, агент доделывает после него.
-- **Картинки**: принимает фото и альбомы, рисует SVG, генерирует и редактирует картинки.
-- **Файлы**: пишет отчёты и документы, отправляет их документами в Telegram.
-- **HTTP API**: другие устройства и сервисы говорят с тем же агентом.
-- **Модули**: дополнительные инструменты отдельными HTTP-сервисами, без правки ядра.
+#### 💬 Общение
+
+<table>
+<tr><td width="200"><b>Telegram</b></td><td width="640">Личный чат или форум-группа; каждая тема — отдельный разговор со своей историей и памятью</td></tr>
+<tr><td width="200"><b>Голос</b></td><td width="640">Голосовые, аудиофайлы и кружки обрабатываются как текст (любой Whisper-совместимый сервис)</td></tr>
+<tr><td width="200"><b>Устройства</b></td><td width="640">Очки, телефон, колонка или свой сервис говорят с тем же агентом через HTTP API</td></tr>
+<tr><td width="200"><b>Приложение настроек</b></td><td width="640">Telegram Mini App: модель на каждую задачу, темы, MCP-серверы и их ключи</td></tr>
+</table>
+
+#### 🧠 Память
+
+<table>
+<tr><td width="200"><b>Память</b></td><td width="640">Связанные Markdown-файлы; агент сам их пишет и перестраивает</td></tr>
+<tr><td width="200"><b>Архив и воспоминания</b></td><td width="640">Хранит все сообщения; находит старые разговоры по словам и по смыслу, в том числе из других тем</td></tr>
+<tr><td width="200"><b>Документы</b></td><td width="640">PDF, сканы, DOCX и целые архивы; для каждой темы таблица с поиском</td></tr>
+<tr><td width="200"><b>Своя база</b></td><td width="640">Файл SQLite, где агент создаёт любые нужные таблицы</td></tr>
+</table>
+
+#### ⚡ Работа
+
+<table>
+<tr><td width="200"><b>Цикл агента</b></td><td width="640">Вызывает инструменты столько раз, сколько нужно задаче, потом отвечает</td></tr>
+<tr><td width="200"><b>Поиск и исследования</b></td><td width="640">Быстрый ответ с источниками или отчёт с перекрёстной проверкой по нескольким поисковикам</td></tr>
+<tr><td width="200"><b>Браузер</b></td><td width="640">Встроен в образ; присылает скриншоты, по одноразовой ссылке можно посмотреть и взять управление</td></tr>
+<tr><td width="200"><b>Суб-агенты</b></td><td width="640">Побочная работа в чистом контексте, несколько параллельно</td></tr>
+<tr><td width="200"><b>Планировщик</b></td><td width="640">Сам ставит себе напоминания и повторяющиеся задачи</td></tr>
+<tr><td width="200"><b>Картинки и файлы</b></td><td width="640">Принимает фото и альбомы, рисует SVG, генерирует и редактирует картинки, присылает отчёты файлами</td></tr>
+<tr><td width="200"><b>Перезапуск без потерь</b></td><td width="640">Ответ, прерванный перезапуском, доделывает после него</td></tr>
+</table>
+
+#### 🔌 Расширение
+
+<table>
+<tr><td width="200"><b>MCP</b></td><td width="640">Пришлите адрес сервера в чат, и агент подключит его; ключи хранятся зашифрованными</td></tr>
+<tr><td width="200"><b>Модули</b></td><td width="640">Дополнительные инструменты отдельными HTTP-сервисами, без правки ядра</td></tr>
+</table>
 
 ### Быстрый старт
 
@@ -275,7 +368,22 @@ docker logs -f ebbi
 
 К агенту попадает только пользователь из `EBBI_OWNER_ID`. Остальным раз в сутки уходит фиксированный автоответ (без вызова модели); в группах они игнорируются.
 
-### Настройка
+### Как устроено
+
+```mermaid
+flowchart LR
+    TG[Telegram] --> CORE
+    DEV[Голосовые устройства<br/>HTTP API] --> CORE
+    CORE[Ядро Ebbi<br/>Rust] --> LLM[OpenAI-совместимые<br/>модели]
+    CORE --> DATA[(Память, архив,<br/>документы)]
+    CORE --> BR[Встроенный браузер]
+    CORE --> EXT[MCP-серверы<br/>и модули]
+```
+
+### Установка и настройка
+
+<details>
+<summary><b>Настройка</b></summary>
 
 Всё задаётся в `.env` (пример — `.env.example`).
 
@@ -317,7 +425,10 @@ docker logs -f ebbi
 
 Переменные моделей — значения по умолчанию: приложение настроек меняет модель каждой задачи на ходу. Эндпоинт должен поддерживать `/chat/completions` с инструментами; без `/responses` или `/audio/transcriptions` не работает только поиск или голос.
 
-### Распознавание речи
+</details>
+
+<details>
+<summary><b>Распознавание речи</b></summary>
 
 Подойдёт любой эндпоинт с OpenAI-совместимым `/audio/transcriptions`. [Groq](https://console.groq.com) быстро крутит Whisper и даёт бесплатный тариф:
 
@@ -329,7 +440,44 @@ EBBI_STT_MODEL=whisper-large-v3-turbo
 
 `whisper-large-v3` медленнее и точнее. Основная модель может оставаться на любом другом эндпоинте.
 
-### Темы
+</details>
+
+<details>
+<summary><b>Приложение настроек</b></summary>
+
+При https-адресе в `EBBI_PUBLIC_URL` кнопка меню бота «Open» открывает Mini App по адресу `<EBBI_PUBLIC_URL>/app`.
+
+- **Модели**: по одной на задачу (основная, исследование, поиск, поиск с ответом, документы, речь, картинки) из `/models` вашего эндпоинта. Хранится в базе, действует со следующего сообщения.
+- **MCP-серверы**: список подключённых серверов; для добавленных из чата можно ввести ключ или удалить сервер. Серверы из `.env` меняются только там.
+- **Темы**: заметки и число сообщений; удаление убирает тему в Telegram вместе с историей, задачами, записями о документах и файлом памяти; в архиве разговор остаётся.
+
+Пускает только владельца: ядро проверяет подпись Telegram, возраст данных (24 ч) и user id.
+
+</details>
+
+<details>
+<summary><b>Данные</b></summary>
+
+`./data`: `memory/` (`MEMORY.md`, `categories/`, `topics/`), `workspace/`, `data.db` (база агента), `system.db` (история, архив, темы, документы, задачи), `CORE_REQUESTS.md` (что агент просит добавить в ядро). Делайте бэкап этой папки.
+
+</details>
+
+<details>
+<summary><b>Проверки и сборка</b></summary>
+
+```sh
+docker exec ebbi ebbi-core ask "какие у тебя инструменты?"
+docker exec ebbi ebbi-core stt /data/workspace/sample.ogg
+curl http://127.0.0.1:8787/health
+cargo build --release -p ebbi-core   # без Docker
+```
+
+</details>
+
+### Возможности подробно
+
+<details>
+<summary><b>Темы</b></summary>
 
 Включите темы для бота в BotFather; агент создаёт их в личном чате через `topic_create`. Форум-группа не обязательна: добавьте бота админом с правом управлять темами, отправьте там `/id`, id чата — в `EBBI_GROUP_ID`.
 
@@ -337,7 +485,10 @@ EBBI_STT_MODEL=whisper-large-v3-turbo
 
 Команды: `/id` — id чата и темы, `/reset` — очистить историю темы (память и архив остаются).
 
-### Архив и воспоминания
+</details>
+
+<details>
+<summary><b>Архив и воспоминания</b></summary>
 
 - Каждое сообщение хранится в постоянном архиве в `system.db`; `/reset` и удаление темы его не стирают. Чтобы стереть, удалите строки из базы.
 - В фоне разговоры делятся на блоки по предмету: название, краткое содержание, факты (решения, имена, суммы, даты). Факты блоков, которые уже не помещаются в промпт, остаются в промпте своей темы, до 6 000 символов.
@@ -345,7 +496,10 @@ EBBI_STT_MODEL=whisper-large-v3-turbo
 - Тема индексируется после 40 новых сообщений или 30 минут тишины; более свежие сообщения находятся по словам. `EBBI_HISTORY_LIMIT` должен быть больше 40.
 - Разбивку и архивариуса ведёт `EBBI_RESEARCH_MODEL`. Если задан `EBBI_EMBED_MODEL`, тексты сообщений и документов отправляются и в эту модель.
 
-### Картинки и файлы
+</details>
+
+<details>
+<summary><b>Картинки и файлы</b></summary>
 
 - Вход: фото, файлы-картинки, альбомы (один ответ на альбом), сохраняются в `workspace/inbox/`.
 - Вход: документы: PDF, сканы (PNG, JPEG, TIFF, HEIC), DOCX, ODT, PPTX и архивы с ними (zip, rar, 7z, tar). Модель документов распознаёт и описывает их, результат хранится таблицей для каждого топика: тип, название, чей документ, описание, полный текст. Сами файлы лежат в Telegram (`file_id`), не на сервере; содержимое архива отправляется в топик. Агент видит таблицу и открывает полный текст по необходимости.
@@ -357,32 +511,20 @@ EBBI_STT_MODEL=whisper-large-v3-turbo
 - `image_view`: модель смотрит на картинку из рабочей папки.
 - `send_file`: файлы из рабочей папки документами (до 10, по 50 МБ).
 
-### Приложение настроек
+</details>
 
-При https-адресе в `EBBI_PUBLIC_URL` кнопка меню бота «Open» открывает Mini App по адресу `<EBBI_PUBLIC_URL>/app`.
-
-- **Модели**: по одной на задачу (основная, исследование, поиск, поиск с ответом, документы, речь, картинки) из `/models` вашего эндпоинта. Хранится в базе, действует со следующего сообщения.
-- **MCP-серверы**: список подключённых серверов; для добавленных из чата можно ввести ключ или удалить сервер. Серверы из `.env` меняются только там.
-- **Темы**: заметки и число сообщений; удаление убирает тему в Telegram вместе с историей, задачами, записями о документах и файлом памяти; в архиве разговор остаётся.
-
-Пускает только владельца: ядро проверяет подпись Telegram, возраст данных (24 ч) и user id.
-
-### MCP-серверы
-
-`EBBI_MCP=name=url,...` (Streamable HTTP). Токен: `EBBI_MCP_<NAME>_KEY`. Инструменты видны как `mcp_<name>_<tool>`. Недоступный сервер переподключается раз в минуту. Если сервер принимает только свой `Host`, задайте `EBBI_MCP_<NAME>_HOST`. Картинки от инструментов (скриншоты браузера) идут основной модели (до 4 за вызов) и 7 дней лежат в `workspace/screenshots/`, чтобы агент мог прислать их как фото или файлом.
-
-Агент подключает серверы и сам: пришлите ему в чат адрес `https://`. Инструменты: `mcp_add`, `mcp_list`, `mcp_remove`. Ключи вводятся только в приложении настроек (раздел MCP), там же серверы можно удалить. Ключи лежат в `system.db`, зашифрованные AES-256-GCM; ключ шифрования вычисляется из токена бота, поэтому после смены токена их нужно ввести заново.
-
-Ключ отправляется как `Authorization: Bearer <ключ>`; OAuth не поддерживается.
-
-### Суб-агенты и исследование
+<details>
+<summary><b>Суб-агенты и исследование</b></summary>
 
 - `agent_run`: суб-агент с теми же инструментами файлов, базы, поиска и MCP; без планировщика, тем и своих суб-агентов.
 - `research`: только поисковые инструменты (`web_search` и все настроенные движки), вызываются параллельно; возвращает отчёт с источниками.
 
 Оба работают на `EBBI_RESEARCH_MODEL`.
 
-### Браузер
+</details>
+
+<details>
+<summary><b>Браузер</b></summary>
 
 Образ собран на [BrowserOS neo](https://github.com/browseros-ai/BrowserOS) (AGPL-3.0-or-later, `ghcr.io/browseros-ai/neo`) и подключается сам как `mcp_browser_*`.
 
@@ -391,7 +533,23 @@ EBBI_STT_MODEL=whisper-large-v3-turbo
 - `EBBI_BROWSER=off`, `EBBI_BROWSER_SCREEN` (по умолчанию `1280x800`), `EBBI_NEO_VERSION` (по умолчанию `latest`).
 - `browser_link` (нужен `EBBI_PUBLIC_URL`): `<EBBI_PUBLIC_URL>/view/<token>`, открывается один раз в течение 10 минут, сессия до 2 часов. Обратный прокси должен пропускать WebSocket.
 
-### HTTP API
+</details>
+
+### Интеграции
+
+<details>
+<summary><b>MCP-серверы</b></summary>
+
+`EBBI_MCP=name=url,...` (Streamable HTTP). Токен: `EBBI_MCP_<NAME>_KEY`. Инструменты видны как `mcp_<name>_<tool>`. Недоступный сервер переподключается раз в минуту. Если сервер принимает только свой `Host`, задайте `EBBI_MCP_<NAME>_HOST`. Картинки от инструментов (скриншоты браузера) идут основной модели (до 4 за вызов) и 7 дней лежат в `workspace/screenshots/`, чтобы агент мог прислать их как фото или файлом.
+
+Агент подключает серверы и сам: пришлите ему в чат адрес `https://`. Инструменты: `mcp_add`, `mcp_list`, `mcp_remove`. Ключи вводятся только в приложении настроек (раздел MCP), там же серверы можно удалить. Ключи лежат в `system.db`, зашифрованные AES-256-GCM; ключ шифрования вычисляется из токена бота, поэтому после смены токена их нужно ввести заново.
+
+Ключ отправляется как `Authorization: Bearer <ключ>`; OAuth не поддерживается.
+
+</details>
+
+<details>
+<summary><b>HTTP API</b></summary>
 
 Задайте `EBBI_HTTP_KEY` и передавайте его как `Authorization: Bearer <key>`. Вызовы идут от владельца в личный чат; `thread_id` выбирает тему.
 
@@ -409,7 +567,10 @@ curl -s http://127.0.0.1:8787/v1/voice \
 
 Для доступа снаружи поставьте обратный прокси с TLS и долгим таймаутом чтения.
 
-### Голосовые устройства
+</details>
+
+<details>
+<summary><b>Голосовые устройства</b></summary>
 
 С Эбби может говорить любое устройство, которое умеет отправить HTTP-запрос: умные очки, телефон, колонка, часы. С темой `auto` агент продолжает последний разговор, переходит в другую тему, когда меняется предмет, или создаёт новую. Фраза, картинка и ответ появляются и в этой теме Telegram, без уведомления. Ответы короткие, под маленький экран.
 
@@ -433,22 +594,14 @@ curl -s http://127.0.0.1:8787/v1/speech \
 
 Для `/v1/speech` нужен `EBBI_TTS_MODEL`; ссылки и разметка Markdown вслух не читаются. Когда агент работает с инструментами, ответ может занять минуты: ставьте большой таймаут.
 
-### Данные
+</details>
 
-`./data`: `memory/` (`MEMORY.md`, `categories/`, `topics/`), `workspace/`, `data.db` (база агента), `system.db` (история, архив, темы, документы, задачи), `CORE_REQUESTS.md` (что агент просит добавить в ядро). Делайте бэкап этой папки.
-
-### Проверки и сборка
-
-```sh
-docker exec ebbi ebbi-core ask "какие у тебя инструменты?"
-docker exec ebbi ebbi-core stt /data/workspace/sample.ogg
-curl http://127.0.0.1:8787/health
-cargo build --release -p ebbi-core   # без Docker
-```
-
-### Модули
+<details>
+<summary><b>Модули</b></summary>
 
 Модуль — HTTP-сервис: `GET /manifest` отдаёт его инструменты, `POST /call` выполняет один. Типы: `crates/contract`. Адреса — в `EBBI_MODULES`.
+
+</details>
 
 ### Лицензия
 
