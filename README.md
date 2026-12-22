@@ -43,7 +43,7 @@ A small, fast personal AI agent in Rust. One binary in Docker, a Telegram bot as
 <tr><td width="200"><b>Agent loop</b></td><td width="640">Calls tools as many times as the task needs, then answers</td></tr>
 <tr><td width="200"><b>Search and research</b></td><td width="640">Quick answers with sources, or a cross-checked report from several search engines</td></tr>
 <tr><td width="200"><b>Browser</b></td><td width="640">Built into the image; sends screenshots, a one-time link lets you watch and take over</td></tr>
-<tr><td width="200"><b>Sub-agents</b></td><td width="640">Side work in a fresh context, several in parallel</td></tr>
+<tr><td width="200"><b>Sub-agents</b></td><td width="640">Side work in a fresh context, several in parallel; the one working with MCP servers remembers its search for an hour</td></tr>
 <tr><td width="200"><b>Scheduler</b></td><td width="640">Sets reminders and recurring tasks for itself</td></tr>
 <tr><td width="200"><b>Pictures and files</b></td><td width="640">Takes photos and albums, draws SVG, generates and edits pictures, sends reports as files</td></tr>
 <tr><td width="200"><b>Restart-safe</b></td><td width="640">An answer interrupted by a restart is finished afterwards</td></tr>
@@ -52,7 +52,7 @@ A small, fast personal AI agent in Rust. One binary in Docker, a Telegram bot as
 #### 🔌 Extend
 
 <table>
-<tr><td width="200"><b>MCP</b></td><td width="640">Send a server address in the chat and the agent connects it; keys are stored encrypted</td></tr>
+<tr><td width="200"><b>MCP</b></td><td width="640">Send a server address in the chat and the agent connects it; simple calls go directly, long searches through a sub-agent, so they do not fill the conversation; keys are stored encrypted</td></tr>
 <tr><td width="200"><b>Modules</b></td><td width="640">Extra tools as separate HTTP services, without touching the core</td></tr>
 </table>
 
@@ -77,6 +77,7 @@ flowchart LR
     DEV[Voice devices<br/>HTTP API] --> CORE
     CORE[Ebbi core<br/>Rust] --> LLM[OpenAI-compatible<br/>models]
     CORE --> DATA[(Memory, archive,<br/>documents)]
+    CORE --> RD[(Redis: sub-agent<br/>memory, 1 hour)]
     CORE --> BR[Built-in browser]
     CORE --> EXT[MCP servers<br/>and modules]
 ```
@@ -114,6 +115,7 @@ Everything is set in `.env` (see `.env.example`).
 | `EBBI_STRANGER_REPLY`      | no       | Auto-reply to other users; `off` = silent                                         |
 | `EBBI_GROUP_ID`            | no       | Forum group for new topics; default: the private chat                             |
 | `EBBI_MCP`                 | no       | MCP servers: `name=url,name2=url2`; token in `EBBI_MCP_<NAME>_KEY`                |
+| `EBBI_REDIS_URL`           | no       | Redis for the sub-agent's memory, `redis://host:port`; set in `docker-compose.yml` |
 | `EBBI_MODULES`             | no       | Comma-separated base URLs of module services                                      |
 | `EBBI_TZ_OFFSET_MIN`       | no       | Local time as UTC offset in minutes, default `0`                                  |
 | `EBBI_MAX_STEPS`           | no       | Model/tool rounds per message, default `40`                                       |
@@ -227,7 +229,7 @@ Both use `EBBI_RESEARCH_MODEL`.
 <details>
 <summary><b>Browser</b></summary>
 
-The image is built on [BrowserOS neo](https://github.com/browseros-ai/BrowserOS) (AGPL-3.0-or-later, `ghcr.io/browseros-ai/neo`) and wired in automatically as `mcp_browser_*`.
+The image is built on [BrowserOS neo](https://github.com/browseros-ai/BrowserOS) (AGPL-3.0-or-later, `ghcr.io/browseros-ai/neo`) and wired in automatically as the MCP server `browser`.
 
 - MCP (9010) and viewer (6080) listen inside the container only.
 - Profile and cookies: volume `neo-data`. The browser gets none of the agent's keys.
@@ -241,7 +243,16 @@ The image is built on [BrowserOS neo](https://github.com/browseros-ai/BrowserOS)
 <details>
 <summary><b>MCP servers</b></summary>
 
-`EBBI_MCP=name=url,...` (Streamable HTTP). Token: `EBBI_MCP_<NAME>_KEY`. Tools appear as `mcp_<name>_<tool>`. A server that is down is retried every minute. If a server accepts only its own `Host`, set `EBBI_MCP_<NAME>_HOST`. Images from tools (browser screenshots) go to the main model (up to 4 per call) and are kept in `workspace/screenshots/` for 7 days, so the agent can send them as a photo or a file.
+`EBBI_MCP=name=url,...` (Streamable HTTP). Token: `EBBI_MCP_<NAME>_KEY`. A server that is down is retried every minute. If a server accepts only its own `Host`, set `EBBI_MCP_<NAME>_HOST`. Images from tools (browser screenshots) are shown to the sub-agent (up to 4 per call) and are kept in `workspace/screenshots/` for 7 days, so the agent can send them as a photo or a file.
+
+The main agent sees only a short list of the servers and their tools and chooses the way itself:
+
+- `mcp_call`: one direct call for simple things. An answer over 6,000 characters is saved to `workspace/mcp-reports/`, only its start gets into the conversation.
+- `mcp_run`: searching, long texts, several steps. A sub-agent (`EBBI_RESEARCH_MODEL`) gets the tools of the chosen servers (`mcp_<name>_<tool>`), does the task in its own context and returns a report of up to 12,000 characters; a longer one is saved in full to `workspace/mcp-reports/`.
+
+The sub-agent remembers its work in a topic for an hour after the last task (Redis, in memory only), so follow-up questions continue the search; `/reset` clears it. Files in `workspace/mcp-reports/` are deleted after an hour too. Without Redis everything else works.
+
+The built-in browser is one of these servers.
 
 The agent also connects servers itself: send it an `https://` address in the chat. Tools: `mcp_add`, `mcp_list`, `mcp_remove`. Keys are entered only in the settings app (section MCP), where servers can also be removed. They are stored in `system.db` encrypted with AES-256-GCM; the encryption key is derived from the bot token, so after changing the token enter them again.
 
@@ -342,7 +353,7 @@ MIT © Ivan Olyanskiy. The bundled browser image keeps its own license (AGPL-3.0
 <tr><td width="200"><b>Цикл агента</b></td><td width="640">Вызывает инструменты столько раз, сколько нужно задаче, потом отвечает</td></tr>
 <tr><td width="200"><b>Поиск и исследования</b></td><td width="640">Быстрый ответ с источниками или отчёт с перекрёстной проверкой по нескольким поисковикам</td></tr>
 <tr><td width="200"><b>Браузер</b></td><td width="640">Встроен в образ; присылает скриншоты, по одноразовой ссылке можно посмотреть и взять управление</td></tr>
-<tr><td width="200"><b>Суб-агенты</b></td><td width="640">Побочная работа в чистом контексте, несколько параллельно</td></tr>
+<tr><td width="200"><b>Суб-агенты</b></td><td width="640">Побочная работа в чистом контексте, несколько параллельно; тот, что работает с MCP-серверами, помнит свой поиск час</td></tr>
 <tr><td width="200"><b>Планировщик</b></td><td width="640">Сам ставит себе напоминания и повторяющиеся задачи</td></tr>
 <tr><td width="200"><b>Картинки и файлы</b></td><td width="640">Принимает фото и альбомы, рисует SVG, генерирует и редактирует картинки, присылает отчёты файлами</td></tr>
 <tr><td width="200"><b>Перезапуск без потерь</b></td><td width="640">Ответ, прерванный перезапуском, доделывает после него</td></tr>
@@ -351,7 +362,7 @@ MIT © Ivan Olyanskiy. The bundled browser image keeps its own license (AGPL-3.0
 #### 🔌 Расширение
 
 <table>
-<tr><td width="200"><b>MCP</b></td><td width="640">Пришлите адрес сервера в чат, и агент подключит его; ключи хранятся зашифрованными</td></tr>
+<tr><td width="200"><b>MCP</b></td><td width="640">Пришлите адрес сервера в чат, и агент подключит его; простые вызовы идут напрямую, долгий поиск — через суб-агента, чтобы не забивать разговор; ключи хранятся зашифрованными</td></tr>
 <tr><td width="200"><b>Модули</b></td><td width="640">Дополнительные инструменты отдельными HTTP-сервисами, без правки ядра</td></tr>
 </table>
 
@@ -376,6 +387,7 @@ flowchart LR
     DEV[Голосовые устройства<br/>HTTP API] --> CORE
     CORE[Ядро Ebbi<br/>Rust] --> LLM[OpenAI-совместимые<br/>модели]
     CORE --> DATA[(Память, архив,<br/>документы)]
+    CORE --> RD[(Redis: память<br/>суб-агента, 1 час)]
     CORE --> BR[Встроенный браузер]
     CORE --> EXT[MCP-серверы<br/>и модули]
 ```
@@ -413,6 +425,7 @@ flowchart LR
 | `EBBI_STRANGER_REPLY`      | нет         | Автоответ чужим; `off` — молчать                                                |
 | `EBBI_GROUP_ID`            | нет         | Форум-группа для новых тем; иначе личный чат                                    |
 | `EBBI_MCP`                 | нет         | MCP-серверы: `name=url,name2=url2`; токен в `EBBI_MCP_<NAME>_KEY`               |
+| `EBBI_REDIS_URL`           | нет         | Redis для памяти суб-агента, `redis://host:port`; задан в `docker-compose.yml`  |
 | `EBBI_MODULES`             | нет         | Адреса модулей через запятую                                                    |
 | `EBBI_TZ_OFFSET_MIN`       | нет         | Местное время как смещение от UTC в минутах, по умолчанию `0`                   |
 | `EBBI_MAX_STEPS`           | нет         | Раундов модель/инструменты на сообщение, по умолчанию `40`                      |
@@ -526,7 +539,7 @@ cargo build --release -p ebbi-core   # без Docker
 <details>
 <summary><b>Браузер</b></summary>
 
-Образ собран на [BrowserOS neo](https://github.com/browseros-ai/BrowserOS) (AGPL-3.0-or-later, `ghcr.io/browseros-ai/neo`) и подключается сам как `mcp_browser_*`.
+Образ собран на [BrowserOS neo](https://github.com/browseros-ai/BrowserOS) (AGPL-3.0-or-later, `ghcr.io/browseros-ai/neo`) и подключается сам как MCP-сервер `browser`.
 
 - MCP (9010) и просмотр (6080) слушают только внутри контейнера.
 - Профиль и куки: том `neo-data`. Ключи агента браузер не получает.
@@ -540,7 +553,16 @@ cargo build --release -p ebbi-core   # без Docker
 <details>
 <summary><b>MCP-серверы</b></summary>
 
-`EBBI_MCP=name=url,...` (Streamable HTTP). Токен: `EBBI_MCP_<NAME>_KEY`. Инструменты видны как `mcp_<name>_<tool>`. Недоступный сервер переподключается раз в минуту. Если сервер принимает только свой `Host`, задайте `EBBI_MCP_<NAME>_HOST`. Картинки от инструментов (скриншоты браузера) идут основной модели (до 4 за вызов) и 7 дней лежат в `workspace/screenshots/`, чтобы агент мог прислать их как фото или файлом.
+`EBBI_MCP=name=url,...` (Streamable HTTP). Токен: `EBBI_MCP_<NAME>_KEY`. Недоступный сервер переподключается раз в минуту. Если сервер принимает только свой `Host`, задайте `EBBI_MCP_<NAME>_HOST`. Картинки от инструментов (скриншоты браузера) видит суб-агент (до 4 за вызов) и 7 дней лежат в `workspace/screenshots/`, чтобы агент мог прислать их как фото или файлом.
+
+Основной агент видит только короткий список серверов и их инструментов и сам выбирает путь:
+
+- `mcp_call`: один прямой вызов для простых вещей. Ответ длиннее 6 000 символов сохраняется в `workspace/mcp-reports/`, в разговор попадает только начало.
+- `mcp_run`: поиск, длинные тексты, несколько шагов. Суб-агент (`EBBI_RESEARCH_MODEL`) получает инструменты выбранных серверов (`mcp_<name>_<tool>`), делает задачу в своём контексте и возвращает отчёт до 12 000 символов; более длинный целиком сохраняется в `workspace/mcp-reports/`.
+
+Суб-агент помнит свою работу в теме час после последней задачи (Redis, только в памяти), поэтому уточняющие вопросы продолжают поиск; `/reset` очищает эту память. Файлы в `workspace/mcp-reports/` тоже удаляются через час. Без Redis всё остальное работает.
+
+Встроенный браузер — один из таких серверов.
 
 Агент подключает серверы и сам: пришлите ему в чат адрес `https://`. Инструменты: `mcp_add`, `mcp_list`, `mcp_remove`. Ключи вводятся только в приложении настроек (раздел MCP), там же серверы можно удалить. Ключи лежат в `system.db`, зашифрованные AES-256-GCM; ключ шифрования вычисляется из токена бота, поэтому после смены токена их нужно ввести заново.
 

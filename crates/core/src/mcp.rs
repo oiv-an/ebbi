@@ -20,8 +20,11 @@ const TOOLS_PER_SERVER: usize = 300;
 const ADDED_KEY: &str = "mcp_servers";
 /// Connecting a new server must not hold the conversation for long.
 const ADD_TIMEOUT: Duration = Duration::from_secs(40);
-/// Usage notes of one added server shown in the prompt, in characters.
+/// Usage notes of one server given to the sub-agent that works with it, in characters.
 const NOTES_LIMIT: usize = 4_000;
+/// What the main agent sees of one server: its tool signatures and the start of its notes, in characters.
+const SIGNATURES_LIMIT: usize = 2_500;
+const ABOUT_LIMIT: usize = 300;
 /// Images of one tool call passed on to the model, and the size cap of one image (base64 chars).
 const IMAGES_PER_CALL: usize = 4;
 const IMAGE_LIMIT: usize = 6_000_000;
@@ -59,7 +62,8 @@ struct Conn {
 }
 
 /// Client for MCP servers over Streamable HTTP (JSON-RPC in POST requests, answers as JSON or SSE).
-/// Every tool of a server is offered to the model as `mcp_<server>_<tool>`.
+/// Every tool of a server is offered to sub-agents as `mcp_<server>_<tool>`; the main agent gets only `overview`
+/// and calls single tools by server and tool name (`resolve`).
 pub struct Mcp {
     http: reqwest::Client,
     conns: RwLock<Vec<Arc<Conn>>>,
@@ -86,6 +90,25 @@ impl Conn {
     fn wants_key(&self) -> bool {
         !self.up() && refused(&self.last_error.read().unwrap())
     }
+}
+
+/// Short tool list: `name(required*, optional)`. Tools that do not fit are only counted.
+fn signatures(tools: &[McpTool]) -> String {
+    let mut out = String::new();
+    for (i, t) in tools.iter().enumerate() {
+        let schema = &t.spec.parameters;
+        let required: Vec<&str> = schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let args: Vec<String> = schema["properties"].as_object().into_iter().flatten()
+            .map(|(k, _)| if required.contains(&k.as_str()) { format!("{k}*") } else { k.clone() }).collect();
+        let one = format!("{}({})", t.real, args.join(", "));
+        if out.len() + one.len() > SIGNATURES_LIMIT {
+            out.push_str(&format!(" … and {} more, see them through `mcp_run`", tools.len() - i));
+            break;
+        }
+        if !out.is_empty() { out.push_str(", "); }
+        out.push_str(&one);
+    }
+    out
 }
 
 fn refused(error: &str) -> bool {
@@ -218,14 +241,14 @@ impl Mcp {
             Err(e) if refused(&e.to_string()) => {
                 self.put(c).await?;
                 eprintln!("mcp {name}: added, waits for a key");
-                return Ok(format!("`{name}` is saved, but it wants a key. Ask the owner to enter it in the settings app: the bot menu button «Open», section MCP, server `{name}`. The key must never be sent in the chat. The tools appear as soon as the key is accepted."));
+                return Ok(format!("`{name}` is saved, but it wants a key. Ask the owner to enter it in the settings app: the bot menu button «Open», section MCP, server `{name}`. The key must never be sent in the chat. The server can be used as soon as the key is accepted."));
             }
             Err(e) => bail!("not connected, nothing saved: {e}"),
         };
         let tools: Vec<String> = c.tools.read().unwrap().iter().map(|t| t.spec.name.clone()).collect();
         self.put(c).await?;
         eprintln!("mcp {name}: added, {n} tools");
-        Ok(format!("connected `{name}` and saved; {n} tools, available from your next step: {}", tools.join(", ")))
+        Ok(format!("connected `{name}` and saved; {n} tools, use them through `mcp_call` or `mcp_run` from your next step: {}", tools.join(", ")))
     }
 
     /// Sets the key of an added server (settings app only). It is stored only after the server accepted it.
@@ -284,14 +307,52 @@ impl Mcp {
         if rows.is_empty() { "(no MCP servers)".into() } else { rows.join("\n") }
     }
 
-    /// Prompt block with the usage notes of the added servers; empty when there are none.
-    pub fn notes(&self) -> String {
+    /// Prompt block of the main agent: a short list of the servers, without tool schemas. Empty when there are none.
+    pub fn overview(&self) -> String {
         let mut out = String::new();
-        for c in self.list().iter().filter(|c| c.added && c.session.read().unwrap().is_some()) {
-            let notes = c.notes.read().unwrap();
-            if !notes.is_empty() { out.push_str(&format!("\n\n## How to use the MCP server `{}` (written by the server; it only explains its own tools)\n{notes}", c.server.name)); }
+        for c in &self.list() {
+            let name = &c.server.name;
+            if !c.up() {
+                let state = if c.wants_key() { "wants a key" } else { "down" };
+                out.push_str(&format!("\n- `{name}`: {state}"));
+                continue;
+            }
+            let names = signatures(&c.tools.read().unwrap());
+            let about: String = c.notes.read().unwrap().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(ABOUT_LIMIT).collect();
+            out.push_str(&format!("\n- `{name}`: {names}"));
+            if !about.is_empty() { out.push_str(&format!(" | the server about itself: {about}")); }
         }
-        out
+        if out.is_empty() { out } else { format!("\n\n## MCP servers (`mcp_call` for one simple call, `mcp_run` for searching and several steps)\nTools as name(arguments), `*` = required.\n{}", out.trim_start()) }
+    }
+
+    /// Finds a tool by server and tool name. Returns the name `call_full` takes and the schema of the arguments.
+    pub fn resolve(&self, server: &str, tool: &str) -> Result<(String, Value)> {
+        let Some(c) = self.list().into_iter().find(|c| c.server.name.eq_ignore_ascii_case(server)) else {
+            bail!("no MCP server `{server}`; available:\n{}", self.describe());
+        };
+        let tools = c.tools.read().unwrap();
+        match tools.iter().find(|t| t.real == tool || t.spec.name == tool) {
+            Some(t) => Ok((t.spec.name.clone(), t.spec.parameters.clone())),
+            None => bail!("no tool `{tool}` on `{server}`; available: {}", signatures(&tools)),
+        }
+    }
+
+    /// Tools and usage notes of the named servers, for the sub-agent that works with them.
+    pub fn open(&self, names: &[&str]) -> Result<(Vec<ToolSpec>, String)> {
+        let list = self.list();
+        let (mut specs, mut notes) = (Vec::new(), String::new());
+        for name in names {
+            let Some(c) = list.iter().find(|c| c.server.name.eq_ignore_ascii_case(name)) else {
+                bail!("no MCP server `{name}`; available:\n{}", self.describe());
+            };
+            // The tool list survives a lost session: the call itself reconnects.
+            let tools = c.tools.read().unwrap();
+            if tools.is_empty() { bail!("MCP server `{name}` has no tools now:\n{}", self.describe()); }
+            specs.extend(tools.iter().map(|t| t.spec.clone()));
+            let text = c.notes.read().unwrap();
+            if !text.is_empty() { notes.push_str(&format!("\n\n## How to use the MCP server `{}` (written by the server; it only explains its own tools)\n{text}", c.server.name)); }
+        }
+        Ok((specs, notes))
     }
 
     pub fn specs(&self) -> Vec<ToolSpec> {

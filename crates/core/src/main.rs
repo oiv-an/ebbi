@@ -5,6 +5,7 @@ mod documents;
 mod images;
 mod llm;
 mod mcp;
+mod scratch;
 mod secret;
 mod settings;
 mod store;
@@ -745,7 +746,7 @@ fn handle_message(app: &Arc<App>, chat_id: i64, thread_id: i64, msgs: Vec<Value>
         let command = text.split_whitespace().next().unwrap_or("").split('@').next().unwrap_or("");
         let answer = match command {
             "/id" => format!("chat `{chat_id}` thread `{thread_id}`"),
-            "/reset" => match app.store.clear_history(chat_id, thread_id) {
+            "/reset" => match { app.agent.forget(chat_id, thread_id).await; app.store.clear_history(chat_id, thread_id) } {
                 Ok(n) => format!("история топика очищена: {n}"),
                 Err(e) => format!("✕ {e}"),
             },

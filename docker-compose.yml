@@ -1,4 +1,4 @@
-# Ebbi: the core and its browser in one container. Copy `.env.example` to `.env` next to this
+# Ebbi: the core and its browser in one container, plus a small Redis for the sub-agent's short memory. Copy `.env.example` to `.env` next to this
 # file and fill it in; secrets live only there.
 # Start: `mkdir -p data && sudo chown 10001 data && docker compose up -d --build`
 services:
@@ -13,9 +13,13 @@ services:
     init: false # the image runs tini itself
     stop_grace_period: 20s
     env_file: .env
+    depends_on:
+      redis:
+        condition: service_started
     environment:
       EBBI_DATA_DIR: /data
       EBBI_HTTP_PORT: "8787"
+      EBBI_REDIS_URL: redis://redis:6379
       NEO_SCREEN: ${EBBI_BROWSER_SCREEN:-1280x800}
     volumes:
       # memory/, workspace/, system.db, data.db, CORE_REQUESTS.md (host folder owned by uid 10001)
@@ -39,6 +43,31 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+  # What the MCP sub-agent did in the last hour. In memory only, never published to the host.
+  redis:
+    container_name: ebbi-redis
+    image: redis:8-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+    user: "999:1000"
+    read_only: true
+    tmpfs:
+      - /data
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 128M
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
 
 volumes:
   neo-data:

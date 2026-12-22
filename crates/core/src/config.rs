@@ -52,6 +52,8 @@ pub struct Config {
     pub exa_key: String,
     /// Parallel API key (search with long excerpts for the research agent); empty = off.
     pub parallel_key: String,
+    /// Redis (`host:port`) for the short memory of the MCP sub-agent; empty = off.
+    pub redis_addr: String,
     /// Hard cap of model/tool rounds for one incoming message.
     pub max_steps: usize,
     /// How many stored messages of a topic go into the prompt.
@@ -183,6 +185,9 @@ impl Config {
             answer_search_model: var("EBBI_ANSWER_SEARCH_MODEL").unwrap_or_default(),
             exa_key: var("EXA_API_KEY").unwrap_or_default(),
             parallel_key: var("PARALLEL_API_KEY").unwrap_or_default(),
+            redis_addr: var("EBBI_REDIS_URL")
+                .map(|v| v.trim_start_matches("redis://").trim_end_matches('/').to_string())
+                .unwrap_or_default(),
             max_steps: var("EBBI_MAX_STEPS").and_then(|v| v.parse().ok()).unwrap_or(40),
             history_limit: var("EBBI_HISTORY_LIMIT").and_then(|v| v.parse().ok()).unwrap_or(60),
             // Only http(s) links are accepted: the value is inserted into the page markup.
