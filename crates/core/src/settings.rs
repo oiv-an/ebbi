@@ -19,7 +19,7 @@ use crate::store::Store;
 use crate::{App, VERSION, time};
 
 /// Jobs a model can be chosen for.
-pub const ROLES: &[&str] = &["main", "research", "search", "answer_search", "stt", "image"];
+pub const ROLES: &[&str] = &["main", "research", "search", "answer_search", "documents", "stt", "image"];
 /// `initData` older than this many seconds is refused: the app has to be opened again.
 const MAX_AGE: i64 = 86_400;
 const PAGE: &str = include_str!("../static/settings.html");
@@ -30,6 +30,7 @@ fn default_model(cfg: &Config, role: &str) -> String {
         "research" => cfg.research_model.clone(),
         "search" => cfg.search_model.clone(),
         "answer_search" => cfg.answer_search_model.clone(),
+        "documents" => cfg.documents_model.clone(),
         "stt" => cfg.stt_model.clone(),
         _ => String::new(),
     }
@@ -140,7 +141,7 @@ pub async fn state(State(app): State<Arc<App>>, headers: HeaderMap) -> Response 
             "messages": app.store.message_count(t.chat_id, t.thread_id),
         }))
         .collect();
-    Json(json!({ "ok": true, "version": VERSION, "models": models, "available": available, "topics": topics })).into_response()
+    Json(json!({ "ok": true, "version": VERSION, "models": models, "available": available, "mcp": app.agent.mcp().rows(), "topics": topics })).into_response()
 }
 
 /// `POST /app/api/model` with `{"role": "...", "model": "..."}`; an empty model returns to the default.
@@ -156,6 +157,24 @@ pub async fn set_model(State(app): State<Arc<App>>, headers: HeaderMap, Json(bod
     }
     eprintln!("settings: model {role} = {}", if model.is_empty() { "(default)" } else { model });
     Json(json!({ "ok": true })).into_response()
+}
+
+/// `POST /app/api/mcp/key` with `{"name": "...", "key": "..."}`: the key is checked against the server and stored encrypted.
+pub async fn set_mcp_key(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    if !owner(&app, &headers) { return refuse(); }
+    match app.agent.mcp().set_key(body["name"].as_str().unwrap_or(""), body["key"].as_str().unwrap_or("")).await {
+        Ok(row) => Json(json!({ "ok": true, "server": row })).into_response(),
+        Err(e) => fail(StatusCode::BAD_REQUEST, &e.to_string()),
+    }
+}
+
+/// `POST /app/api/mcp/delete` with `{"name": "..."}`: forgets an added server and its key.
+pub async fn delete_mcp(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    if !owner(&app, &headers) { return refuse(); }
+    match app.agent.mcp().remove(body["name"].as_str().unwrap_or("")).await {
+        Ok(_) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => fail(StatusCode::BAD_REQUEST, &e.to_string()),
+    }
 }
 
 /// `POST /app/api/topic/delete` with `{"chat_id": "...", "thread_id": 1}`: removes the topic in Telegram

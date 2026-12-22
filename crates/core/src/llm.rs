@@ -187,6 +187,22 @@ impl Llm {
         Ok(msg)
     }
 
+    /// Vectors of texts (`/embeddings`) in the same order, scaled to length 1.
+    pub async fn embed(&self, model: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        if texts.is_empty() { return Ok(Vec::new()); }
+        let v = self.post("/embeddings", &json!({ "model": model, "input": texts })).await?;
+        let mut out: Vec<Vec<f32>> = vec![Vec::new(); texts.len()];
+        for (n, item) in v["data"].as_array().into_iter().flatten().enumerate() {
+            let at = item["index"].as_u64().map(|i| i as usize).unwrap_or(n);
+            let mut vec: Vec<f32> = item["embedding"].as_array().into_iter().flatten().filter_map(Value::as_f64).map(|x| x as f32).collect();
+            let length = vec.iter().map(|x| x * x).sum::<f32>().sqrt();
+            if length > 0.0 { vec.iter_mut().for_each(|x| *x /= length); }
+            if let Some(slot) = out.get_mut(at) { *slot = vec; }
+        }
+        if out.iter().any(Vec::is_empty) { return Err(anyhow!("the embedding endpoint returned fewer vectors than texts")); }
+        Ok(out)
+    }
+
     /// Picture bytes from an images API answer: `data[].b64_json`, or `data[].url` downloaded.
     async fn image_results(&self, v: &Value) -> Result<Vec<Vec<u8>>> {
         let mut out = Vec::new();

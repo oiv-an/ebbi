@@ -50,6 +50,126 @@ pub struct Task {
     pub every_sec: i64,
 }
 
+/// A document of a topic. The file itself stays in Telegram (`file_id`); only what was read from it is kept here.
+#[derive(Debug, Clone, Default)]
+pub struct Document {
+    pub id: i64,
+    pub chat_id: i64,
+    pub thread_id: i64,
+    pub file_id: String,
+    /// Telegram's `file_unique_id`: the same for every copy of one uploaded file.
+    pub unique_id: String,
+    pub name: String,
+    /// Name of the archive the file came from; empty = sent on its own.
+    pub source: String,
+    pub size: i64,
+    pub pages: i64,
+    /// Type of the document (passport, contract, invoice...), written by the recognition model.
+    pub kind: String,
+    pub title: String,
+    pub about: String,
+    /// Whom the document belongs to or concerns.
+    pub persons: String,
+    pub text: String,
+    /// `new` = not read yet, `ready`, or `failed` (the reason is in `about`).
+    pub status: String,
+}
+
+const DOC_COLUMNS: &str = "id, chat_id, thread_id, file_id, unique_id, name, source, size, pages, kind, title, about, persons, text, status";
+
+fn doc_row(r: &rusqlite::Row) -> rusqlite::Result<Document> {
+    Ok(Document {
+        id: r.get(0)?, chat_id: r.get(1)?, thread_id: r.get(2)?, file_id: r.get(3)?, unique_id: r.get(4)?, name: r.get(5)?,
+        source: r.get(6)?, size: r.get(7)?, pages: r.get(8)?, kind: r.get(9)?, title: r.get(10)?, about: r.get(11)?,
+        persons: r.get(12)?, text: r.get(13)?, status: r.get(14)?,
+    })
+}
+
+/// The permanent archive. Triggers copy every message into it, so `/reset` and topic deletion lose nothing.
+/// Chat 0 (checks from the shell) is not archived. Words are indexed with FTS5; `ё` is stored as `е`.
+const ARCHIVE_SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS archive(
+        id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL, thread_id INTEGER NOT NULL,
+        body TEXT NOT NULL, ts INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS archive_topic ON archive(chat_id, thread_id, id);
+    CREATE TABLE IF NOT EXISTS archive_topics(
+        chat_id INTEGER NOT NULL, thread_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY(chat_id, thread_id));
+    CREATE TABLE IF NOT EXISTS blocks(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, thread_id INTEGER NOT NULL,
+        first_id INTEGER NOT NULL, last_id INTEGER NOT NULL, first_ts INTEGER NOT NULL, last_ts INTEGER NOT NULL,
+        title TEXT NOT NULL, summary TEXT NOT NULL, facts TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS blocks_topic ON blocks(chat_id, thread_id, last_id);
+    CREATE TABLE IF NOT EXISTS vectors(
+        kind TEXT NOT NULL, ref INTEGER NOT NULL, part INTEGER NOT NULL, model TEXT NOT NULL, vec BLOB NOT NULL,
+        PRIMARY KEY(kind, ref, part, model));
+    CREATE VIRTUAL TABLE IF NOT EXISTS archive_fts USING fts5(text);
+    CREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5(text);
+
+    CREATE TRIGGER IF NOT EXISTS messages_archive AFTER INSERT ON messages WHEN NEW.chat_id != 0 BEGIN
+        INSERT OR IGNORE INTO archive(id, chat_id, thread_id, body, ts)
+            VALUES(NEW.id, NEW.chat_id, NEW.thread_id, NEW.body, NEW.ts);
+    END;
+    CREATE TRIGGER IF NOT EXISTS archive_words AFTER INSERT ON archive
+        WHEN json_extract(NEW.body, '$.role') IN ('user', 'assistant') AND json_type(NEW.body, '$.content') = 'text' BEGIN
+        INSERT INTO archive_fts(rowid, text)
+            VALUES(NEW.id, replace(replace(json_extract(NEW.body, '$.content'), 'ё', 'е'), 'Ё', 'Е'));
+    END;
+    CREATE TRIGGER IF NOT EXISTS archive_gone AFTER DELETE ON archive BEGIN
+        DELETE FROM archive_fts WHERE rowid = OLD.id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS documents_words AFTER UPDATE ON documents WHEN NEW.chat_id != 0 BEGIN
+        DELETE FROM documents_fts WHERE rowid = NEW.id;
+        INSERT INTO documents_fts(rowid, text) VALUES(NEW.id, replace(replace(
+            NEW.name || ' ' || NEW.kind || ' ' || NEW.title || ' ' || NEW.persons || ' ' || NEW.about || ' ' || NEW.text, 'ё', 'е'), 'Ё', 'Е'));
+        DELETE FROM vectors WHERE kind = 'document' AND ref = NEW.id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS documents_gone AFTER DELETE ON documents BEGIN
+        DELETE FROM documents_fts WHERE rowid = OLD.id;
+        DELETE FROM vectors WHERE kind = 'document' AND ref = OLD.id;
+    END;
+
+    INSERT OR IGNORE INTO archive(id, chat_id, thread_id, body, ts)
+        SELECT id, chat_id, thread_id, body, ts FROM messages WHERE chat_id != 0;
+    INSERT INTO documents_fts(rowid, text) SELECT id, replace(replace(
+            name || ' ' || kind || ' ' || title || ' ' || persons || ' ' || about || ' ' || text, 'ё', 'е'), 'Ё', 'Е')
+        FROM documents WHERE chat_id != 0 AND id NOT IN (SELECT rowid FROM documents_fts);";
+
+/// One archived message.
+#[derive(Debug, Clone)]
+pub struct Archived {
+    pub id: i64,
+    pub chat_id: i64,
+    pub thread_id: i64,
+    pub body: Value,
+    pub ts: i64,
+}
+
+/// A part of a conversation about one subject.
+#[derive(Debug, Clone, Default)]
+pub struct Block {
+    pub id: i64,
+    pub chat_id: i64,
+    pub thread_id: i64,
+    /// First and last archived message.
+    pub first_id: i64,
+    pub last_id: i64,
+    pub first_ts: i64,
+    pub last_ts: i64,
+    pub title: String,
+    pub summary: String,
+    /// Decisions, agreements, names, amounts, dates: what must not be forgotten.
+    pub facts: String,
+}
+
+const BLOCK_COLUMNS: &str = "id, chat_id, thread_id, first_id, last_id, first_ts, last_ts, title, summary, facts";
+
+fn block_row(r: &rusqlite::Row) -> rusqlite::Result<Block> {
+    Ok(Block {
+        id: r.get(0)?, chat_id: r.get(1)?, thread_id: r.get(2)?, first_id: r.get(3)?, last_id: r.get(4)?,
+        first_ts: r.get(5)?, last_ts: r.get(6)?, title: r.get(7)?, summary: r.get(8)?, facts: r.get(9)?,
+    })
+}
+
 const TASK_COLUMNS: &str = "id, chat_id, thread_id, prompt, next_ts, every_sec";
 
 fn task_row(r: &rusqlite::Row) -> rusqlite::Result<Task> {
@@ -79,6 +199,23 @@ impl Store {
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
                  chat_id INTEGER NOT NULL, thread_id INTEGER NOT NULL,
                  body TEXT NOT NULL, ts INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS turns(
+                 chat_id INTEGER NOT NULL, thread_id INTEGER NOT NULL, ts INTEGER NOT NULL,
+                 PRIMARY KEY(chat_id, thread_id));
+             CREATE TABLE IF NOT EXISTS jobs(
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 chat_id INTEGER NOT NULL, thread_id INTEGER NOT NULL,
+                 body TEXT NOT NULL, ts INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS documents(
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 chat_id INTEGER NOT NULL, thread_id INTEGER NOT NULL,
+                 file_id TEXT NOT NULL, unique_id TEXT NOT NULL,
+                 name TEXT NOT NULL, source TEXT NOT NULL DEFAULT '',
+                 size INTEGER NOT NULL DEFAULT 0, pages INTEGER NOT NULL DEFAULT 0,
+                 kind TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', about TEXT NOT NULL DEFAULT '',
+                 persons TEXT NOT NULL DEFAULT '', text TEXT NOT NULL DEFAULT '',
+                 status TEXT NOT NULL DEFAULT 'new', ts INTEGER NOT NULL);
+             CREATE INDEX IF NOT EXISTS documents_topic ON documents(chat_id, thread_id, id);
              CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS tasks(
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -89,6 +226,7 @@ impl Store {
         // Columns added after the first release; the error "duplicate column" on later starts is expected.
         let _ = sys.execute("ALTER TABLE topics ADD COLUMN about TEXT NOT NULL DEFAULT ''", []);
         let _ = sys.execute("ALTER TABLE topics ADD COLUMN auto_name INTEGER NOT NULL DEFAULT 0", []);
+        sys.execute_batch(ARCHIVE_SCHEMA)?;
         let data = Connection::open(dir.join("data.db"))?;
         data.execute_batch("PRAGMA journal_mode=WAL;")?;
         Ok(Self { sys: Mutex::new(sys), data: Mutex::new(data) })
@@ -128,17 +266,79 @@ impl Store {
         Ok(c.execute("DELETE FROM messages WHERE chat_id=?1 AND thread_id=?2", params![chat_id, thread_id])?)
     }
 
+    /// Marks a topic whose message is being answered; the mark survives a restart of the process.
+    pub fn turn_begin(&self, chat_id: i64, thread_id: i64) -> Result<()> {
+        self.sys.lock().unwrap().execute(
+            "INSERT OR REPLACE INTO turns(chat_id, thread_id, ts) VALUES(?1, ?2, ?3)",
+            params![chat_id, thread_id, now()],
+        )?;
+        Ok(())
+    }
+
+    pub fn turn_end(&self, chat_id: i64, thread_id: i64) -> Result<()> {
+        self.sys.lock().unwrap().execute("DELETE FROM turns WHERE chat_id=?1 AND thread_id=?2", params![chat_id, thread_id])?;
+        Ok(())
+    }
+
+    /// True while a message of the topic is being answered.
+    pub fn turn_running(&self, chat_id: i64, thread_id: i64) -> bool {
+        self.sys.lock().unwrap()
+            .query_row("SELECT 1 FROM turns WHERE chat_id=?1 AND thread_id=?2", params![chat_id, thread_id], |_| Ok(()))
+            .is_ok()
+    }
+
+    /// Topics whose turn was cut off by a restart less than `max_age` seconds ago. All marks are removed,
+    /// so a turn that brings the process down is not repeated forever.
+    pub fn take_interrupted(&self, max_age: i64) -> Result<Vec<(i64, i64)>> {
+        let c = self.sys.lock().unwrap();
+        let rows = c.prepare("SELECT chat_id, thread_id FROM turns WHERE chat_id != 0 AND ts >= ?1 ORDER BY ts")?
+            .query_map(params![now() - max_age], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<(i64, i64)>>>()?;
+        c.execute("DELETE FROM turns", [])?;
+        Ok(rows)
+    }
+
+    /// Remembers an incoming message (Telegram JSON) while its files are downloaded and read,
+    /// before it becomes a part of the conversation.
+    pub fn job_add(&self, chat_id: i64, thread_id: i64, body: &Value) -> Result<i64> {
+        let c = self.sys.lock().unwrap();
+        c.execute(
+            "INSERT INTO jobs(chat_id, thread_id, body, ts) VALUES(?1, ?2, ?3, ?4)",
+            params![chat_id, thread_id, body.to_string(), now()],
+        )?;
+        Ok(c.last_insert_rowid())
+    }
+
+    pub fn job_delete(&self, id: i64) -> Result<()> {
+        self.sys.lock().unwrap().execute("DELETE FROM jobs WHERE id=?1", params![id])?;
+        Ok(())
+    }
+
+    /// Messages whose files were being read when the process stopped. All of them are removed: one repeat each.
+    pub fn take_jobs(&self, max_age: i64) -> Result<Vec<(i64, i64, Value)>> {
+        let c = self.sys.lock().unwrap();
+        let rows = c.prepare("SELECT chat_id, thread_id, body FROM jobs WHERE ts >= ?1 ORDER BY id")?
+            .query_map(params![now() - max_age], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)))?
+            .collect::<rusqlite::Result<Vec<(i64, i64, String)>>>()?;
+        c.execute("DELETE FROM jobs", [])?;
+        Ok(rows.into_iter().filter_map(|(chat, thread, body)| Some((chat, thread, serde_json::from_str(&body).ok()?))).collect())
+    }
+
     /// Id of the newest stored message; a mark for `rollback`.
     pub fn last_message_id(&self) -> Result<i64> {
         Ok(self.sys.lock().unwrap().query_row("SELECT COALESCE(MAX(id), 0) FROM messages", [], |r| r.get(0))?)
     }
 
-    /// Removes the messages of a topic stored after `mark` (a turn that moved to another topic).
+    /// Removes the messages of a topic stored after `mark` (a turn that moved to another topic), also from
+    /// the archive: the phrase is stored again in the topic it moved to.
     pub fn rollback(&self, chat_id: i64, thread_id: i64, mark: i64) -> Result<()> {
-        self.sys.lock().unwrap().execute(
-            "DELETE FROM messages WHERE chat_id=?1 AND thread_id=?2 AND id>?3",
-            params![chat_id, thread_id, mark],
-        )?;
+        let c = self.sys.lock().unwrap();
+        for table in ["messages", "archive"] {
+            c.execute(
+                &format!("DELETE FROM {table} WHERE chat_id=?1 AND thread_id=?2 AND id>?3"),
+                params![chat_id, thread_id, mark],
+            )?;
+        }
         Ok(())
     }
 
@@ -264,12 +464,17 @@ impl Store {
         ).unwrap_or(0)
     }
 
-    /// Removes a topic with its history and scheduled tasks.
+    /// Removes a topic with its history, scheduled tasks and document records. The archive keeps the conversation.
     pub fn delete_topic(&self, chat_id: i64, thread_id: i64) -> Result<()> {
         let c = self.sys.lock().unwrap();
+        c.execute(
+            "INSERT OR REPLACE INTO archive_topics(chat_id, thread_id, name) SELECT chat_id, thread_id, name FROM topics WHERE chat_id=?1 AND thread_id=?2",
+            params![chat_id, thread_id],
+        )?;
         c.execute("DELETE FROM messages WHERE chat_id=?1 AND thread_id=?2", params![chat_id, thread_id])?;
         c.execute("DELETE FROM notes WHERE chat_id=?1 AND thread_id=?2", params![chat_id, thread_id])?;
         c.execute("DELETE FROM tasks WHERE chat_id=?1 AND thread_id=?2", params![chat_id, thread_id])?;
+        c.execute("DELETE FROM documents WHERE chat_id=?1 AND thread_id=?2", params![chat_id, thread_id])?;
         c.execute("DELETE FROM topics WHERE chat_id=?1 AND thread_id=?2", params![chat_id, thread_id])?;
         Ok(())
     }
@@ -320,6 +525,204 @@ impl Store {
 
     pub fn task_delete(&self, id: i64) -> Result<usize> {
         Ok(self.sys.lock().unwrap().execute("DELETE FROM tasks WHERE id=?1", params![id])?)
+    }
+
+    // ---------- documents ----------
+
+    /// Adds a document that is not read yet and returns its id. A file already known in this topic keeps
+    /// its record, so sending it twice makes no duplicate.
+    pub fn doc_add(&self, d: &Document) -> Result<i64> {
+        let c = self.sys.lock().unwrap();
+        if !d.unique_id.is_empty() {
+            let known = c.query_row(
+                "SELECT id FROM documents WHERE chat_id=?1 AND thread_id=?2 AND unique_id=?3",
+                params![d.chat_id, d.thread_id, d.unique_id],
+                |r| r.get::<_, i64>(0),
+            );
+            if let Ok(id) = known { return Ok(id); }
+        }
+        c.execute(
+            "INSERT INTO documents(chat_id, thread_id, file_id, unique_id, name, source, size, ts) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![d.chat_id, d.thread_id, d.file_id, d.unique_id, d.name, d.source, d.size, now()],
+        )?;
+        Ok(c.last_insert_rowid())
+    }
+
+    /// Stores everything that was read from the document (also used for corrections).
+    pub fn doc_save(&self, d: &Document) -> Result<()> {
+        self.sys.lock().unwrap().execute(
+            "UPDATE documents SET pages=?2, kind=?3, title=?4, about=?5, persons=?6, text=?7, status=?8 WHERE id=?1",
+            params![d.id, d.pages, d.kind, d.title, d.about, d.persons, d.text, d.status],
+        )?;
+        Ok(())
+    }
+
+    pub fn doc(&self, id: i64) -> Option<Document> {
+        self.sys.lock().unwrap()
+            .query_row(&format!("SELECT {DOC_COLUMNS} FROM documents WHERE id=?1"), params![id], doc_row)
+            .ok()
+    }
+
+    /// Documents of one topic, or of all topics with `None`, oldest first.
+    pub fn docs(&self, topic: Option<(i64, i64)>) -> Result<Vec<Document>> {
+        let c = self.sys.lock().unwrap();
+        let (chat, thread) = topic.unwrap_or((0, 0));
+        let mut st = c.prepare(&format!(
+            "SELECT {DOC_COLUMNS} FROM documents WHERE ?1 OR (chat_id=?2 AND thread_id=?3) ORDER BY id"
+        ))?;
+        let v = st.query_map(params![topic.is_none(), chat, thread], doc_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(v)
+    }
+
+    /// Removes the record only; the file stays in Telegram.
+    pub fn doc_delete(&self, id: i64) -> Result<usize> {
+        Ok(self.sys.lock().unwrap().execute("DELETE FROM documents WHERE id=?1", params![id])?)
+    }
+
+    // ---------- archive ----------
+
+    /// Name of a topic, also of a deleted one.
+    pub fn archive_topic_name(&self, chat_id: i64, thread_id: i64) -> String {
+        self.sys.lock().unwrap().query_row(
+            "SELECT COALESCE((SELECT name FROM topics WHERE chat_id=?1 AND thread_id=?2),
+                             (SELECT name || ' (deleted)' FROM archive_topics WHERE chat_id=?1 AND thread_id=?2), '(no name)')",
+            params![chat_id, thread_id],
+            |r| r.get(0),
+        ).unwrap_or_default()
+    }
+
+    /// Archived messages of a topic with ids from `from` to `to`, oldest first.
+    pub fn archive_range(&self, chat_id: i64, thread_id: i64, from: i64, to: i64, limit: usize) -> Result<Vec<Archived>> {
+        let c = self.sys.lock().unwrap();
+        let mut st = c.prepare(
+            "SELECT id, chat_id, thread_id, body, ts FROM archive WHERE chat_id=?1 AND thread_id=?2 AND id BETWEEN ?3 AND ?4 ORDER BY id LIMIT ?5",
+        )?;
+        let rows = st.query_map(params![chat_id, thread_id, from, to, limit as i64], |r| {
+            Ok(Archived {
+                id: r.get(0)?, chat_id: r.get(1)?, thread_id: r.get(2)?,
+                body: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or(Value::Null), ts: r.get(4)?,
+            })
+        })?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Chat, thread and time of an archived message.
+    pub fn archive_place(&self, id: i64) -> Option<(i64, i64, i64)> {
+        self.sys.lock().unwrap()
+            .query_row("SELECT chat_id, thread_id, ts FROM archive WHERE id=?1", params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .ok()
+    }
+
+    /// Topics with messages not yet put into blocks: chat, thread, last id in a block, number of messages, time of the newest.
+    pub fn archive_pending(&self) -> Result<Vec<(i64, i64, i64, i64, i64)>> {
+        let c = self.sys.lock().unwrap();
+        let mut st = c.prepare(
+            "SELECT a.chat_id, a.thread_id, COALESCE(b.last, 0), COUNT(*), MAX(a.ts) FROM archive a
+             LEFT JOIN (SELECT chat_id, thread_id, MAX(last_id) AS last FROM blocks GROUP BY chat_id, thread_id) b
+                 ON b.chat_id=a.chat_id AND b.thread_id=a.thread_id
+             WHERE a.id > COALESCE(b.last, 0) GROUP BY a.chat_id, a.thread_id",
+        )?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Ids found by an FTS5 expression, best first. `table` = `archive_fts` or `documents_fts`.
+    pub fn words_search(&self, table: &str, expression: &str, limit: usize) -> Result<Vec<i64>> {
+        let c = self.sys.lock().unwrap();
+        let mut st = c.prepare(&format!("SELECT rowid FROM {table} WHERE {table} MATCH ?1 ORDER BY rank LIMIT ?2"))?;
+        let rows = st.query_map(params![expression, limit as i64], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn blocks_add(&self, blocks: &[Block]) -> Result<()> {
+        let c = self.sys.lock().unwrap();
+        let tx = c.unchecked_transaction()?;
+        for b in blocks {
+            tx.execute(
+                "INSERT INTO blocks(chat_id, thread_id, first_id, last_id, first_ts, last_ts, title, summary, facts) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![b.chat_id, b.thread_id, b.first_id, b.last_id, b.first_ts, b.last_ts, b.title, b.summary, b.facts],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn block(&self, id: i64) -> Option<Block> {
+        self.sys.lock().unwrap()
+            .query_row(&format!("SELECT {BLOCK_COLUMNS} FROM blocks WHERE id=?1"), params![id], block_row).ok()
+    }
+
+    /// The block an archived message belongs to; `None` while it is not in a block yet.
+    pub fn block_of(&self, chat_id: i64, thread_id: i64, message: i64) -> Option<Block> {
+        self.sys.lock().unwrap().query_row(
+            &format!("SELECT {BLOCK_COLUMNS} FROM blocks WHERE chat_id=?1 AND thread_id=?2 AND first_id<=?3 AND last_id>=?3"),
+            params![chat_id, thread_id, message],
+            block_row,
+        ).ok()
+    }
+
+    /// Blocks of one topic (or of all with `None`), oldest first.
+    pub fn blocks(&self, topic: Option<(i64, i64)>) -> Result<Vec<Block>> {
+        let c = self.sys.lock().unwrap();
+        let (chat, thread) = topic.unwrap_or((0, 0));
+        let mut st = c.prepare(&format!("SELECT {BLOCK_COLUMNS} FROM blocks WHERE ?1 OR (chat_id=?2 AND thread_id=?3) ORDER BY first_id"))?;
+        let rows = st.query_map(params![topic.is_none(), chat, thread], block_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Id of the oldest message among the last `limit` ones of a topic: where the visible history begins.
+    pub fn window_start(&self, chat_id: i64, thread_id: i64, limit: usize) -> Option<i64> {
+        self.sys.lock().unwrap().query_row(
+            "SELECT MIN(id) FROM (SELECT id FROM messages WHERE chat_id=?1 AND thread_id=?2 ORDER BY id DESC LIMIT ?3)",
+            params![chat_id, thread_id, limit as i64],
+            |r| r.get::<_, Option<i64>>(0),
+        ).ok().flatten()
+    }
+
+    /// Blocks and read documents that have no vector of this model yet.
+    pub fn vectors_missing(&self, model: &str, limit: usize) -> Result<Vec<(String, i64)>> {
+        let c = self.sys.lock().unwrap();
+        let mut st = c.prepare(
+            "SELECT 'block', id FROM blocks WHERE id NOT IN (SELECT ref FROM vectors WHERE kind='block' AND model=?1)
+             UNION ALL SELECT 'document', id FROM documents WHERE chat_id != 0 AND status='ready'
+                 AND id NOT IN (SELECT ref FROM vectors WHERE kind='document' AND model=?1) LIMIT ?2",
+        )?;
+        let rows = st.query_map(params![model, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Stores all vectors of one block or document (little-endian f32).
+    pub fn vectors_set(&self, kind: &str, id: i64, model: &str, parts: &[Vec<f32>]) -> Result<()> {
+        let c = self.sys.lock().unwrap();
+        let tx = c.unchecked_transaction()?;
+        for (n, v) in parts.iter().enumerate() {
+            let blob: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+            tx.execute("INSERT OR REPLACE INTO vectors(kind, ref, part, model, vec) VALUES(?1, ?2, ?3, ?4, ?5)", params![kind, id, n as i64, model, blob])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Blocks and documents closest to `query` (unit vectors, so the dot product is the cosine), best first.
+    pub fn vectors_search(&self, model: &str, query: &[f32], limit: usize) -> Result<Vec<(String, i64, f32)>> {
+        let mut best: std::collections::HashMap<(String, i64), f32> = std::collections::HashMap::new();
+        {
+            let c = self.sys.lock().unwrap();
+            let mut st = c.prepare("SELECT kind, ref, vec FROM vectors WHERE model=?1")?;
+            let mut rows = st.query(params![model])?;
+            while let Some(r) = rows.next()? {
+                let ValueRef::Blob(blob) = r.get_ref(2)? else { continue };
+                if blob.len() != query.len() * 4 { continue; }
+                let score: f32 = blob.chunks_exact(4).zip(query).map(|(b, q)| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) * q).sum();
+                let entry = best.entry((r.get(0)?, r.get(1)?)).or_insert(f32::MIN);
+                *entry = entry.max(score);
+            }
+        }
+        let mut out: Vec<(String, i64, f32)> = best.into_iter().map(|((k, id), s)| (k, id, s)).collect();
+        out.sort_by(|a, b| b.2.total_cmp(&a.2));
+        out.truncate(limit);
+        Ok(out)
     }
 
     // ---------- the agent's own database ----------

@@ -1,8 +1,11 @@
 mod agent;
+mod archive;
 mod config;
+mod documents;
 mod images;
 mod llm;
 mod mcp;
+mod secret;
 mod settings;
 mod store;
 mod telegram;
@@ -18,7 +21,9 @@ use anyhow::Result;
 use serde_json::{Value, json};
 
 use agent::Agent;
+use archive::Archive;
 use config::Config;
+use documents::{Docs, Incoming, Kind};
 use llm::Llm;
 use store::Store;
 use telegram::Telegram;
@@ -34,12 +39,17 @@ struct App {
     tg: Arc<Telegram>,
     llm: Arc<Llm>,
     agent: Agent,
+    docs: Arc<Docs>,
     /// Messages of albums being collected, by `<chat>:<media_group_id>`.
     albums: Mutex<HashMap<String, Vec<Value>>>,
 }
 
 /// The messages of one album arrive one by one; wait this long for the rest before answering.
 const ALBUM_WAIT: Duration = Duration::from_millis(1500);
+/// Characters of attached text files put into one message; the rest is read with `fs_read`.
+const DOCUMENT_INLINE: usize = 30_000;
+/// Turns interrupted longer ago than this (seconds) are not resumed after a restart.
+const RESUME_AGE: i64 = 3600;
 
 /// Marks dictated input for the model: recognition may distort names, numbers and terms.
 const VOICE_PREFIX: &str = "[voice message, transcribed by speech recognition; it may contain recognition errors]";
@@ -53,11 +63,14 @@ async fn main() -> Result<()> {
     let store = Arc::new(Store::open(&cfg.data_dir)?);
     let llm = Arc::new(Llm::new(&cfg.proxy_base, &cfg.proxy_key, &cfg.stt_base, &cfg.stt_key)?);
     let tg = Arc::new(Telegram::new(&cfg.bot_token)?);
-    let tools = Arc::new(Tools::new(cfg.clone(), store.clone(), llm.clone(), tg.clone()).await?);
-    let agent = Agent::new(cfg.clone(), store.clone(), llm.clone(), tools)?;
+    let docs = Arc::new(Docs::new(cfg.clone(), store.clone(), llm.clone(), tg.clone()));
+    let archive = Arc::new(Archive::new(cfg.clone(), store.clone(), llm.clone()));
+    let tools = Arc::new(Tools::new(cfg.clone(), store.clone(), llm.clone(), tg.clone(), docs.clone(), archive.clone()).await?);
+    let agent = Agent::new(cfg.clone(), store.clone(), llm.clone(), tools.clone())?;
 
     // `ebbi-core ask "<text>"`: one agent turn without Telegram (chat 0, thread 0), for checks from the shell.
     // `ebbi-core stt <file>`: speech recognition of a local audio file.
+    // `ebbi-core file <file> "<text>"`: one turn with a document attached, as if it came from Telegram.
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("ask") => {
@@ -67,16 +80,44 @@ async fn main() -> Result<()> {
             agent.shutdown().await;
             return Ok(());
         }
+        // `ebbi-core index`: archive everything now. `ebbi-core recall "<question>"`: the archivist alone.
+        // Run `index` only with another `EBBI_DATA_DIR`: the running core indexes its own data.
+        Some("index") => {
+            archive.maintain(true).await;
+            return Ok(());
+        }
+        Some("recall") => {
+            let ctx = ebbi_contract::CallContext { chat_id: 0, thread_id: 0 };
+            println!("{}", tools.call("recall", &json!({ "question": args[2..].join(" ") }), &ctx).await);
+            agent.shutdown().await;
+            return Ok(());
+        }
         Some("stt") => {
             let path = args.get(2).ok_or_else(|| anyhow::anyhow!("usage: ebbi-core stt <file>"))?;
             let name = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or("audio.ogg").to_string();
             println!("{}", llm.transcribe(&settings::model(&store, &cfg, "stt"), std::fs::read(path)?, &name).await?);
             return Ok(());
         }
+        Some("file") => {
+            let path = args.get(2).ok_or_else(|| anyhow::anyhow!("usage: ebbi-core file <file> \"<text>\""))?;
+            let name = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();
+            let mut left = DOCUMENT_INLINE;
+            let bytes = std::fs::read(path)?;
+            let note = if matches!(documents::kind_of(&bytes, &name), Kind::Text | Kind::Other) {
+                save_document(&cfg.workspace_dir().join("inbox"), 1, &name, bytes, &mut left).await
+            } else {
+                let (ids, problems) = docs.take(0, 0, vec![Incoming { name, bytes, file: None }]).await?;
+                docs.note(&ids, &problems)
+            };
+            println!("{note}\n-----");
+            println!("{}", agent.handle(0, 0, &format!("{}\n\n{note}", args[3..].join(" ")), None).await);
+            agent.shutdown().await;
+            return Ok(());
+        }
         _ => {}
     }
 
-    let app = Arc::new(App { cfg: cfg.clone(), store, tg, llm, agent, albums: Mutex::new(HashMap::new()) });
+    let app = Arc::new(App { cfg: cfg.clone(), store, tg, llm, agent, docs, albums: Mutex::new(HashMap::new()) });
 
     eprintln!(
         "ebbi-core {VERSION}: model {}, search {}, stt {}, data {}",
@@ -103,6 +144,8 @@ async fn main() -> Result<()> {
         .route("/app", axum::routing::get(settings::page))
         .route("/app/api/state", axum::routing::get(settings::state))
         .route("/app/api/model", axum::routing::post(settings::set_model))
+        .route("/app/api/mcp/key", axum::routing::post(settings::set_mcp_key))
+        .route("/app/api/mcp/delete", axum::routing::post(settings::delete_mcp))
         .route("/app/api/topic/delete", axum::routing::post(settings::delete_topic))
         // Browser viewer: one-time links made by the agent (`browser_link`), see `view.rs`.
         .route("/view/{token}", axum::routing::get(view::open_page).post(view::open))
@@ -122,6 +165,33 @@ async fn main() -> Result<()> {
         }
     }
 
+    // Turns cut off by the last restart are finished first; the owner does not have to write again.
+    for (chat_id, thread_id) in app.store.take_interrupted(RESUME_AGE)? {
+        eprintln!("resuming the interrupted turn in {chat_id}/{thread_id}");
+        let app = app.clone();
+        tokio::spawn(async move {
+            app.tg.typing(chat_id, thread_id).await;
+            let answer = app.agent.resume(chat_id, thread_id).await;
+            if answer.is_empty() { return; }
+            match app.tg.send(chat_id, thread_id, &answer).await {
+                Ok(_) => eprintln!("resumed turn answered in {chat_id}/{thread_id}"),
+                Err(e) => eprintln!("{e}"),
+            }
+        });
+    }
+
+    // Messages whose files were still being downloaded or read are taken from the start.
+    for (chat_id, thread_id, body) in app.store.take_jobs(RESUME_AGE)? {
+        eprintln!("repeating the interrupted message in {chat_id}/{thread_id}");
+        handle_message(&app, chat_id, thread_id, body.as_array().cloned().unwrap_or_default(), true);
+    }
+
+    tokio::spawn(async move {
+        loop {
+            archive.maintain(false).await;
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
+    });
     tokio::spawn(task_loop(app.clone()));
     let poll = tokio::spawn(poll_loop(app.clone()));
     // PID 1 in a container ignores SIGTERM unless it is handled: exit at once on `docker stop`.
@@ -462,32 +532,33 @@ fn on_message(app: &Arc<App>, msg: Value) {
             tokio::spawn(async move {
                 tokio::time::sleep(ALBUM_WAIT).await;
                 let parts = app.albums.lock().unwrap().remove(&key).unwrap_or_default();
-                handle_message(&app, chat_id, thread_id, parts);
+                handle_message(&app, chat_id, thread_id, parts, false);
             });
         }
         return;
     }
-    handle_message(app, chat_id, thread_id, vec![msg]);
+    handle_message(app, chat_id, thread_id, vec![msg], false);
 }
 
-/// File id of a picture in a message: the largest size of a photo, or an image sent as a file.
-fn picture_id(msg: &Value) -> Option<String> {
-    if let Some(sizes) = msg["photo"].as_array() {
-        return sizes.last().and_then(|p| p["file_id"].as_str()).map(str::to_string);
-    }
+/// Picture formats models accept; other images sent as files (TIFF, HEIC) go to the documents.
+const PICTURE_TYPES: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml"];
+
+/// `file_id` and `file_unique_id` of a picture in a message: the largest size of a photo, or an image sent as a file.
+fn picture_id(msg: &Value) -> Option<(String, String)> {
+    if let Some(sizes) = msg["photo"].as_array() { return sizes.last().and_then(documents::file_ids); }
     let doc = &msg["document"];
-    let image = doc["mime_type"].as_str().is_some_and(|m| m.starts_with("image/"));
-    if image { doc["file_id"].as_str().map(str::to_string) } else { None }
+    let image = doc["mime_type"].as_str().is_some_and(|m| PICTURE_TYPES.contains(&m));
+    if image { documents::file_ids(doc) } else { None }
 }
 
 /// Saves the owner's pictures under `workspace/inbox/` and prepares them for the model.
 /// Returns a note for the message text and the pictures the model sees.
-async fn receive_pictures(app: &App, ids: &[String]) -> (String, Vec<mcp::Image>) {
+async fn receive_pictures(app: &App, ids: &[(String, String)]) -> (String, Vec<mcp::Image>) {
     let dir = app.cfg.workspace_dir().join("inbox");
     let _ = tokio::fs::create_dir_all(&dir).await;
     let stamp = time::now();
     let (mut saved, mut shown, mut failed) = (Vec::new(), Vec::new(), Vec::new());
-    for (i, id) in ids.iter().enumerate() {
+    for (i, (id, unique)) in ids.iter().enumerate() {
         let (bytes, name) = match app.tg.download(id).await {
             Ok(r) => r,
             Err(e) => { failed.push(e.to_string()); continue; }
@@ -497,6 +568,8 @@ async fn receive_pictures(app: &App, ids: &[String]) -> (String, Vec<mcp::Image>
         let path = dir.join(&file);
         if let Err(e) = tokio::fs::write(&path, &bytes).await { failed.push(e.to_string()); continue; }
         saved.push(format!("inbox/{file}"));
+        // `document_add` puts the picture into the documents without sending it to Telegram again.
+        let _ = app.store.kv_set(&format!("file:inbox/{file}"), &format!("{id} {unique}"));
         match images::load(&path) {
             Ok((b, _, mime)) => { if let Some(im) = images::for_model(&b, &mime) { shown.push(im); } }
             Err(e) => failed.push(e.to_string()),
@@ -508,7 +581,93 @@ async fn receive_pictures(app: &App, ids: &[String]) -> (String, Vec<mcp::Image>
     (note, shown)
 }
 
-fn handle_message(app: &Arc<App>, chat_id: i64, thread_id: i64, msgs: Vec<Value>) {
+/// File ids and name of a document that is not a picture. A GIF also carries a `document` field: it is skipped.
+fn document_of(msg: &Value) -> Option<((String, String), String)> {
+    if msg["animation"].is_object() || picture_id(msg).is_some() { return None; }
+    let doc = &msg["document"];
+    Some((documents::file_ids(doc)?, doc["file_name"].as_str().unwrap_or("file").to_string()))
+}
+
+/// Text of a file, or `None` for a binary one. Old Windows-1251 files are recognized by a text extension.
+fn text_of(bytes: &[u8], name: &str) -> Option<String> {
+    if let Some((enc, _)) = encoding_rs::Encoding::for_bom(bytes) { return Some(enc.decode(bytes).0.into_owned()); }
+    if bytes.contains(&0) || bytes.starts_with(b"%PDF") { return None; }
+    if let Ok(t) = std::str::from_utf8(bytes) { return Some(t.to_string()); }
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    if !["txt", "text", "md", "markdown", "csv", "log", "srt", "ini", "html", "htm"].contains(&ext.as_str()) { return None; }
+    Some(encoding_rs::WINDOWS_1251.decode(bytes).0.into_owned())
+}
+
+/// Saves one document into `dir` and returns a note for the model with its text, if it is readable.
+/// `left` = how many characters still fit into this message.
+async fn save_document(dir: &std::path::Path, number: usize, name: &str, bytes: Vec<u8>, left: &mut usize) -> String {
+    let _ = tokio::fs::create_dir_all(dir).await;
+    // Keep the end of a long name: the extension is there.
+    let clean: Vec<char> = name.chars().map(|c| if c.is_alphanumeric() || ".-_".contains(c) { c } else { '_' }).collect();
+    let clean: String = clean[clean.len().saturating_sub(80)..].iter().collect();
+    let file = format!("{}-{number}-{clean}", time::now());
+    let text = text_of(&bytes, name);
+    // Text is stored as UTF-8, so that `fs_read` can open it.
+    let data = text.as_ref().map(|t| t.as_bytes().to_vec()).unwrap_or(bytes);
+    let size = data.len();
+    if let Err(e) = tokio::fs::write(dir.join(&file), data).await {
+        return format!("[the file «{name}» could not be saved: {e}]");
+    }
+    let head = format!("the owner attached the file «{name}», saved in the workspace: inbox/{file}");
+    let Some(text) = text else { return format!("[{head}; {size} bytes, not a text file]") };
+    let total = text.chars().count();
+    let shown: String = text.chars().take(*left).collect();
+    let n = shown.chars().count();
+    *left -= n;
+    if n < total {
+        return format!("[{head}; only the first {n} of {total} characters are below, read the rest with `fs_read` and `offset` {n}. Its text:]\n{shown}\n[«{name}» continues in the saved file]");
+    }
+    format!("[{head}. Its text:]\n{shown}\n[end of «{name}»]")
+}
+
+/// Downloads the owner's documents and returns a note about them. Text files and unknown formats are saved
+/// under `workspace/inbox/`; PDFs, scans, office files and archives go to the documents table.
+async fn receive_documents(app: &App, chat_id: i64, thread_id: i64, docs: &[((String, String), String)]) -> String {
+    let dir = app.cfg.workspace_dir().join("inbox");
+    let mut left = DOCUMENT_INLINE;
+    let mut notes = Vec::new();
+    let mut files = Vec::new();
+    for (i, (ids, name)) in docs.iter().enumerate() {
+        match app.tg.download(&ids.0).await {
+            Ok((bytes, _)) if matches!(documents::kind_of(&bytes, name), Kind::Text | Kind::Other) => {
+                notes.push(save_document(&dir, i + 1, name, bytes, &mut left).await);
+            }
+            Ok((bytes, _)) => files.push(Incoming { name: name.clone(), bytes, file: Some(ids.clone()) }),
+            Err(e) => {
+                let hint = if e.to_string().contains("too big") { "; Telegram gives bots files up to 20 MB only: a larger one has to be split" } else { "" };
+                notes.push(format!("[the file «{name}» could not be received: {e}{hint}]"));
+            }
+        }
+    }
+    eprintln!("documents in: {}", docs.len());
+    if !files.is_empty() {
+        notes.push(match app.docs.take(chat_id, thread_id, files).await {
+            Ok((ids, problems)) => app.docs.note(&ids, &problems),
+            Err(e) => format!("[the documents could not be processed: {e}]"),
+        });
+    }
+    notes.join("\n\n")
+}
+
+/// Shows "typing" while a long job runs.
+async fn with_typing<T>(app: &App, chat_id: i64, thread_id: i64, work: impl Future<Output = T>) -> T {
+    tokio::pin!(work);
+    let mut tick = tokio::time::interval(Duration::from_secs(4));
+    loop {
+        tokio::select! {
+            r = &mut work => return r,
+            _ = tick.tick() => app.tg.typing(chat_id, thread_id).await,
+        }
+    }
+}
+
+/// `repeated` = the message was interrupted by a restart; it is not remembered again, so it cannot loop.
+fn handle_message(app: &Arc<App>, chat_id: i64, thread_id: i64, msgs: Vec<Value>, repeated: bool) {
     let Some(msg) = msgs.first().cloned() else { return };
     let text = msgs.iter()
         .filter_map(|m| m["text"].as_str().or_else(|| m["caption"].as_str()))
@@ -518,8 +677,9 @@ fn handle_message(app: &Arc<App>, chat_id: i64, thread_id: i64, msgs: Vec<Value>
         .join("\n");
     // Voice, audio files and round video notes are recognized and handled like typed text.
     let audio = ["voice", "audio", "video_note"].iter().find_map(|k| msg[*k]["file_id"].as_str()).map(str::to_string);
-    let pictures: Vec<String> = msgs.iter().filter_map(picture_id).collect();
-    if text.is_empty() && audio.is_none() && pictures.is_empty() { return; }
+    let pictures: Vec<(String, String)> = msgs.iter().filter_map(picture_id).collect();
+    let documents: Vec<((String, String), String)> = msgs.iter().filter_map(document_of).collect();
+    if text.is_empty() && audio.is_none() && pictures.is_empty() && documents.is_empty() { return; }
     if app.store.topic(chat_id, thread_id).is_none() {
         let name = if thread_id == 0 {
             msg["chat"]["title"].as_str().unwrap_or("main").to_string()
@@ -533,12 +693,19 @@ fn handle_message(app: &Arc<App>, chat_id: i64, thread_id: i64, msgs: Vec<Value>
     // Voice from a device continues where the owner talked last, Telegram included.
     let _ = app.store.set_current_topic(chat_id, thread_id);
 
+    let has_files = audio.is_some() || !pictures.is_empty() || !documents.is_empty();
+    let job = if has_files && !repeated {
+        app.store.job_add(chat_id, thread_id, &Value::Array(msgs)).map_err(|e| eprintln!("job: {e}")).ok()
+    } else {
+        None
+    };
     let app = app.clone();
     let private = msg["chat"]["type"] == "private";
     // Draft ids must be nonzero; the id of the incoming message is unique within the chat.
     let draft_id = msg["message_id"].as_i64().filter(|v| *v != 0).unwrap_or(1);
     tokio::spawn(async move {
         let mut text = text;
+        let job_done = || { if let Some(id) = job { if let Err(e) = app.store.job_delete(id) { eprintln!("job: {e}"); } } };
         if let Some(file_id) = audio {
             app.tg.typing(chat_id, thread_id).await;
             let spoken = match app.tg.download(&file_id).await {
@@ -551,10 +718,12 @@ fn handle_message(app: &Arc<App>, chat_id: i64, thread_id: i64, msgs: Vec<Value>
                     text = if text.is_empty() { format!("{VOICE_PREFIX}\n{s}") } else { format!("{VOICE_PREFIX}\n{s}\n\n{text}") };
                 }
                 Ok(_) => {
+                    job_done();
                     if let Err(e) = app.tg.send(chat_id, thread_id, "✕ речь не распознана").await { eprintln!("{e}"); }
                     return;
                 }
                 Err(e) => {
+                    job_done();
                     eprintln!("stt failed: {e}");
                     if let Err(e) = app.tg.send(chat_id, thread_id, &format!("✕ распознавание: {e}")).await { eprintln!("{e}"); }
                     return;
@@ -568,6 +737,11 @@ fn handle_message(app: &Arc<App>, chat_id: i64, thread_id: i64, msgs: Vec<Value>
             attached = got;
             text = if text.is_empty() { note } else { format!("{text}\n\n{note}") };
         }
+        if !documents.is_empty() {
+            let note = with_typing(&app, chat_id, thread_id, receive_documents(&app, chat_id, thread_id, &documents)).await;
+            text = if text.is_empty() { note } else { format!("{text}\n\n{note}") };
+        }
+        job_done();
         let command = text.split_whitespace().next().unwrap_or("").split('@').next().unwrap_or("");
         let answer = match command {
             "/id" => format!("chat `{chat_id}` thread `{thread_id}`"),

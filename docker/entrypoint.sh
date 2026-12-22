@@ -19,7 +19,8 @@ case "${EBBI_BROWSER:-on}" in
         EBBI_* | EXA_* | PARALLEL_* | OPENAI_* | GROQ_*) drop+=(-u "$name") ;;
       esac
     done
-    rm -f /tmp/neo-configured
+    # After a restart of the same container /tmp still holds the lock of the old X server, and Xvnc would refuse to start.
+    rm -f /tmp/neo-configured /tmp/.X1-lock /tmp/.X11-unix/X1
     # Only the supervisor's own `[neo]` lines reach the container log; Chromium is too chatty.
     env "${drop[@]}" /usr/local/bin/neo-entrypoint > >(grep --line-buffered '^\[neo\]') 2>&1 &
     pids+=($!)

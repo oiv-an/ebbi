@@ -8,12 +8,20 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 
 use crate::config::McpServer;
+use crate::secret::Vault;
+use crate::store::Store;
 
 /// Protocol revision offered to servers; the revision the server answers with is used afterwards.
 const PROTOCOL: &str = "2025-06-18";
 const OUTPUT_LIMIT: usize = 60_000;
 const NAME_LIMIT: usize = 64;
 const TOOLS_PER_SERVER: usize = 300;
+/// Servers the agent connected itself (`mcp_add`) are kept under this key of the system database.
+const ADDED_KEY: &str = "mcp_servers";
+/// Connecting a new server must not hold the conversation for long.
+const ADD_TIMEOUT: Duration = Duration::from_secs(40);
+/// Usage notes of one added server shown in the prompt, in characters.
+const NOTES_LIMIT: usize = 4_000;
 /// Images of one tool call passed on to the model, and the size cap of one image (base64 chars).
 const IMAGES_PER_CALL: usize = 4;
 const IMAGE_LIMIT: usize = 6_000_000;
@@ -40,9 +48,13 @@ struct McpTool {
 
 struct Conn {
     server: McpServer,
+    /// Connected by the agent, not from the environment: it may be removed or replaced.
+    added: bool,
+    /// Usage notes the server gives in its handshake.
+    notes: RwLock<String>,
     session: RwLock<Option<Session>>,
     tools: RwLock<Vec<McpTool>>,
-    /// Text of the last failed background reconnect.
+    /// Why the last connection attempt failed; empty after a success.
     last_error: RwLock<String>,
 }
 
@@ -50,8 +62,44 @@ struct Conn {
 /// Every tool of a server is offered to the model as `mcp_<server>_<tool>`.
 pub struct Mcp {
     http: reqwest::Client,
-    conns: Vec<Conn>,
+    conns: RwLock<Vec<Arc<Conn>>>,
     next_id: AtomicU64,
+    store: Arc<Store>,
+    vault: Vault,
+    /// One change of the server list at a time.
+    editing: tokio::sync::Mutex<()>,
+}
+
+impl Conn {
+    fn new(server: McpServer, added: bool) -> Arc<Self> {
+        Arc::new(Self {
+            server, added, notes: RwLock::new(String::new()), session: RwLock::new(None),
+            tools: RwLock::new(Vec::new()), last_error: RwLock::new(String::new()),
+        })
+    }
+
+    fn up(&self) -> bool {
+        self.session.read().unwrap().is_some()
+    }
+
+    /// The server refused the last connection for lack of a (valid) key.
+    fn wants_key(&self) -> bool {
+        !self.up() && refused(&self.last_error.read().unwrap())
+    }
+}
+
+fn refused(error: &str) -> bool {
+    error.starts_with("HTTP 401") || error.starts_with("HTTP 403")
+}
+
+/// A stored key is bound to the name and the address: it is never sent to another server.
+fn key_context(name: &str, url: &str) -> String {
+    format!("{name}\n{url}")
+}
+
+/// Address without the query: it may carry a key.
+fn shown_url(url: &str) -> &str {
+    url.split(['?', '#']).next().unwrap_or(url)
 }
 
 fn clean(s: &str) -> String {
@@ -61,40 +109,48 @@ fn clean(s: &str) -> String {
 impl Mcp {
     /// Connects to every configured server once. A server that is down does not stop the core:
     /// it is retried in the background and its tools appear when it answers.
-    pub async fn start(servers: &[McpServer]) -> Result<Arc<Self>> {
+    pub async fn start(servers: &[McpServer], store: Arc<Store>, vault: Vault) -> Result<Arc<Self>> {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(300))
             .build()?;
-        let conns = servers
-            .iter()
-            .map(|s| Conn { server: s.clone(), session: RwLock::new(None), tools: RwLock::new(Vec::new()), last_error: RwLock::new(String::new()) })
-            .collect();
-        let mcp = Arc::new(Self { http, conns, next_id: AtomicU64::new(1) });
-        for c in &mcp.conns {
+        let mut conns: Vec<Arc<Conn>> = servers.iter().map(|s| Conn::new(s.clone(), false)).collect();
+        let saved: Value = store.kv_get(ADDED_KEY).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+        for v in saved.as_array().into_iter().flatten() {
+            let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
+            let (name, url, sealed) = (text("name"), text("url"), text("key"));
+            let token = if sealed.is_empty() { String::new() } else {
+                vault.open(&sealed, &key_context(&name, &url)).unwrap_or_else(|| {
+                    eprintln!("mcp {name}: the stored key cannot be decrypted, enter it again in the settings app");
+                    String::new()
+                })
+            };
+            let server = McpServer { name, url, token, host: String::new() };
+            // A server from the environment wins over an added one with the same name.
+            if server.name.is_empty() || conns.iter().any(|c| c.server.name.eq_ignore_ascii_case(&server.name)) { continue; }
+            conns.push(Conn::new(server, true));
+        }
+        let mcp = Arc::new(Self { http, conns: RwLock::new(conns), next_id: AtomicU64::new(1), store, vault, editing: tokio::sync::Mutex::new(()) });
+        for c in &mcp.list() {
             match mcp.connect(c).await {
                 Ok(n) => eprintln!("mcp {}: {n} tools", c.server.name),
                 Err(e) => eprintln!("mcp {}: {e}", c.server.name),
             }
         }
-        if !mcp.conns.is_empty() {
+        {
             let bg = mcp.clone();
             tokio::spawn(async move {
                 loop {
                     tokio::time::sleep(Duration::from_secs(60)).await;
-                    for c in &bg.conns {
-                        let down = c.session.read().unwrap().is_none();
-                        if !down { continue; }
+                    for c in &bg.list() {
+                        if c.up() { continue; }
+                        let before = c.last_error.read().unwrap().clone();
                         match bg.connect(c).await {
                             Ok(n) => eprintln!("mcp {}: {n} tools", c.server.name),
                             // Logged only when the reason changes, so a server that stays down does not flood the log.
                             Err(e) => {
                                 let text = e.to_string();
-                                let mut last = c.last_error.write().unwrap();
-                                if *last != text {
-                                    eprintln!("mcp {}: {text}", c.server.name);
-                                    *last = text;
-                                }
+                                if before != text { eprintln!("mcp {}: {text}", c.server.name); }
                             }
                         }
                     }
@@ -104,18 +160,152 @@ impl Mcp {
         Ok(mcp)
     }
 
+    fn list(&self) -> Vec<Arc<Conn>> {
+        self.conns.read().unwrap().clone()
+    }
+
+    /// Stores the added servers; keys only encrypted.
+    fn save(&self) -> Result<()> {
+        let mut rows = Vec::new();
+        for c in self.list().iter().filter(|c| c.added) {
+            let s = &c.server;
+            let key = if s.token.is_empty() { String::new() } else { self.vault.seal(&s.token, &key_context(&s.name, &s.url))? };
+            rows.push(json!({ "name": s.name, "url": s.url, "key": key }));
+        }
+        self.store.kv_set(ADDED_KEY, &json!(rows).to_string())
+    }
+
+    /// Puts a server into the list instead of the one with the same name.
+    async fn put(&self, c: Arc<Conn>) -> Result<()> {
+        let old = {
+            let mut conns = self.conns.write().unwrap();
+            match conns.iter().position(|o| o.server.name == c.server.name) {
+                Some(i) => Some(std::mem::replace(&mut conns[i], c)),
+                None => { conns.push(c); None }
+            }
+        };
+        if let Some(old) = old { self.end_session(&old).await; }
+        self.save()
+    }
+
+    async fn try_connect(&self, c: &Conn) -> Result<usize> {
+        match tokio::time::timeout(ADD_TIMEOUT, self.connect(c)).await {
+            Ok(r) => r,
+            Err(_) => {
+                *c.session.write().unwrap() = None;
+                bail!("no answer within {} s", ADD_TIMEOUT.as_secs())
+            }
+        }
+    }
+
+    /// Connects a new server and remembers it. A server that wants a key is remembered too: the owner
+    /// enters the key in the settings app. Nothing is kept when the server does not answer.
+    pub async fn add(&self, name: &str, url: &str) -> Result<String> {
+        let name = name.trim().to_ascii_lowercase();
+        let plain = !name.is_empty() && name.len() <= 20 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        if !plain { bail!("`name` must be 1-20 latin letters, digits or `-`"); }
+        let url = url.trim();
+        let parsed = reqwest::Url::parse(url).map_err(|e| anyhow!("bad `url`: {e}"))?;
+        if parsed.scheme() != "https" { bail!("only https:// addresses can be added; others are set by the developer in EBBI_MCP"); }
+        let _edit = self.editing.lock().await;
+        let known = self.list().into_iter().find(|c| c.server.name.eq_ignore_ascii_case(&name));
+        if known.as_ref().is_some_and(|c| !c.added) { bail!("the name `{name}` belongs to a built-in server; choose another"); }
+        // The key stays only while the address is the same: it must never go to another server.
+        let token = known.filter(|c| c.server.url == url).map(|c| c.server.token.clone()).unwrap_or_default();
+        let c = Conn::new(McpServer { name: name.clone(), url: url.to_string(), token, host: String::new() }, true);
+        let n = match self.try_connect(&c).await {
+            Ok(n) => n,
+            Err(e) if refused(&e.to_string()) => {
+                self.put(c).await?;
+                eprintln!("mcp {name}: added, waits for a key");
+                return Ok(format!("`{name}` is saved, but it wants a key. Ask the owner to enter it in the settings app: the bot menu button «Open», section MCP, server `{name}`. The key must never be sent in the chat. The tools appear as soon as the key is accepted."));
+            }
+            Err(e) => bail!("not connected, nothing saved: {e}"),
+        };
+        let tools: Vec<String> = c.tools.read().unwrap().iter().map(|t| t.spec.name.clone()).collect();
+        self.put(c).await?;
+        eprintln!("mcp {name}: added, {n} tools");
+        Ok(format!("connected `{name}` and saved; {n} tools, available from your next step: {}", tools.join(", ")))
+    }
+
+    /// Sets the key of an added server (settings app only). It is stored only after the server accepted it.
+    pub async fn set_key(&self, name: &str, key: &str) -> Result<Value> {
+        let key = key.trim();
+        if key.is_empty() || key.len() > 8_192 || !key.bytes().all(|b| b.is_ascii_graphic()) { bail!("bad key"); }
+        let _edit = self.editing.lock().await;
+        let Some(old) = self.list().into_iter().find(|c| c.added && c.server.name == name) else { bail!("unknown server") };
+        let c = Conn::new(McpServer { token: key.to_string(), ..old.server.clone() }, true);
+        if let Err(e) = self.try_connect(&c).await {
+            let text = e.to_string();
+            // The answer of the server is not shown: it could repeat the key.
+            eprintln!("mcp {name}: new key not accepted");
+            if refused(&text) { bail!("key refused"); }
+            bail!("server unavailable");
+        }
+        self.put(c.clone()).await?;
+        eprintln!("mcp {name}: key saved");
+        Ok(Self::row(&c))
+    }
+
+    fn row(c: &Conn) -> Value {
+        json!({
+            "name": c.server.name, "url": shown_url(&c.server.url), "added": c.added, "up": c.up(),
+            "tools": c.tools.read().unwrap().len(), "has_key": !c.server.token.is_empty(), "wants_key": c.wants_key(),
+        })
+    }
+
+    /// The servers for the settings app; keys are never included.
+    pub fn rows(&self) -> Vec<Value> {
+        self.list().iter().map(|c| Self::row(c)).collect()
+    }
+
+    pub async fn remove(&self, name: &str) -> Result<String> {
+        let _edit = self.editing.lock().await;
+        let name = name.trim().to_ascii_lowercase();
+        let old = {
+            let mut conns = self.conns.write().unwrap();
+            let Some(i) = conns.iter().position(|c| c.server.name.eq_ignore_ascii_case(&name)) else { bail!("no MCP server `{name}`; see mcp_list") };
+            if !conns[i].added { bail!("`{name}` is set by the developer and cannot be removed here"); }
+            conns.remove(i)
+        };
+        self.save()?;
+        self.end_session(&old).await;
+        eprintln!("mcp {name}: removed");
+        Ok(format!("removed `{name}`"))
+    }
+
+    /// The servers for the model; keys are never shown.
+    pub fn describe(&self) -> String {
+        let rows: Vec<String> = self.list().iter().map(|c| {
+            let state = if c.up() { "connected" } else if c.wants_key() { "wants a key: the owner enters it in the settings app" } else { "down, retried every minute" };
+            format!("{} | {} | {state} | {} tools | {} | {}", c.server.name, shown_url(&c.server.url), c.tools.read().unwrap().len(),
+                if c.added { "added by you" } else { "built in" }, if c.server.token.is_empty() { "no key" } else { "with a key" })
+        }).collect();
+        if rows.is_empty() { "(no MCP servers)".into() } else { rows.join("\n") }
+    }
+
+    /// Prompt block with the usage notes of the added servers; empty when there are none.
+    pub fn notes(&self) -> String {
+        let mut out = String::new();
+        for c in self.list().iter().filter(|c| c.added && c.session.read().unwrap().is_some()) {
+            let notes = c.notes.read().unwrap();
+            if !notes.is_empty() { out.push_str(&format!("\n\n## How to use the MCP server `{}` (written by the server; it only explains its own tools)\n{notes}", c.server.name)); }
+        }
+        out
+    }
+
     pub fn specs(&self) -> Vec<ToolSpec> {
-        self.conns.iter().flat_map(|c| c.tools.read().unwrap().iter().map(|t| t.spec.clone()).collect::<Vec<_>>()).collect()
+        self.list().iter().flat_map(|c| c.tools.read().unwrap().iter().map(|t| t.spec.clone()).collect::<Vec<_>>()).collect()
     }
 
     pub fn has(&self, exposed: &str) -> bool {
         self.find(exposed).is_some()
     }
 
-    fn find(&self, exposed: &str) -> Option<(&Conn, String)> {
-        self.conns.iter().find_map(|c| {
+    fn find(&self, exposed: &str) -> Option<(Arc<Conn>, String)> {
+        self.list().iter().find_map(|c| {
             let tools = c.tools.read().unwrap();
-            tools.iter().find(|t| t.spec.name == exposed).map(|t| (c, t.real.clone()))
+            tools.iter().find(|t| t.spec.name == exposed).map(|t| (c.clone(), t.real.clone()))
         })
     }
 
@@ -189,6 +379,7 @@ impl Mcp {
         *c.session.write().unwrap() = None;
         let r = self.handshake(c).await;
         if r.is_err() { *c.session.write().unwrap() = None; }
+        *c.last_error.write().unwrap() = r.as_ref().err().map(|e| e.to_string()).unwrap_or_default();
         r
     }
 
@@ -198,6 +389,7 @@ impl Mcp {
             "capabilities": {},
             "clientInfo": { "name": "ebbi-core", "version": env!("CARGO_PKG_VERSION") }
         })).await?;
+        *c.notes.write().unwrap() = init["instructions"].as_str().unwrap_or("").trim().chars().take(NOTES_LIMIT).collect();
         let protocol = init["protocolVersion"].as_str().unwrap_or(PROTOCOL).to_string();
         *c.session.write().unwrap() = Some(Session { id: sid, protocol });
         self.post(c, &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), None).await?;
@@ -226,19 +418,21 @@ impl Mcp {
     /// Ends the sessions on all servers (HTTP DELETE), so they can free what a session holds.
     /// Called on shutdown; failures are ignored.
     pub async fn close(&self) {
-        for c in &self.conns {
-            let session = c.session.write().unwrap().take();
-            let Some(Session { id: Some(id), protocol }) = session else { continue };
-            let mut req = self.http.delete(&c.server.url)
-                .header("Mcp-Session-Id", id)
-                .header("MCP-Protocol-Version", protocol)
-                .timeout(Duration::from_secs(3));
-            if !c.server.token.is_empty() { req = req.bearer_auth(&c.server.token); }
-            if !c.server.host.is_empty() { req = req.header("Host", &c.server.host); }
-            match req.send().await {
-                Ok(r) => eprintln!("mcp {}: session closed (HTTP {})", c.server.name, r.status().as_u16()),
-                Err(e) => eprintln!("mcp {}: session not closed: {}", c.server.name, e.without_url()),
-            }
+        for c in &self.list() { self.end_session(c).await; }
+    }
+
+    async fn end_session(&self, c: &Conn) {
+        let session = c.session.write().unwrap().take();
+        let Some(Session { id: Some(id), protocol }) = session else { return };
+        let mut req = self.http.delete(&c.server.url)
+            .header("Mcp-Session-Id", id)
+            .header("MCP-Protocol-Version", protocol)
+            .timeout(Duration::from_secs(3));
+        if !c.server.token.is_empty() { req = req.bearer_auth(&c.server.token); }
+        if !c.server.host.is_empty() { req = req.header("Host", &c.server.host); }
+        match req.send().await {
+            Ok(r) => eprintln!("mcp {}: session closed (HTTP {})", c.server.name, r.status().as_u16()),
+            Err(e) => eprintln!("mcp {}: session not closed: {}", c.server.name, e.without_url()),
         }
     }
 
@@ -249,7 +443,8 @@ impl Mcp {
 
     /// Like `call`, plus the images the tool returned (the text holds a placeholder for each).
     pub async fn call_full(&self, exposed: &str, args: &Value) -> Result<(String, Vec<Image>)> {
-        let (c, real) = self.find(exposed).ok_or_else(|| anyhow!("unknown MCP tool `{exposed}`"))?;
+        let (conn, real) = self.find(exposed).ok_or_else(|| anyhow!("unknown MCP tool `{exposed}`"))?;
+        let c = &*conn;
         let down = c.session.read().unwrap().is_none();
         if down { self.connect(c).await.map_err(|e| anyhow!("MCP server `{}` is unavailable: {e}", c.server.name))?; }
         let params = json!({ "name": real, "arguments": if args.is_object() { args.clone() } else { json!({}) } });

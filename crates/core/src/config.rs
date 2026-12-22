@@ -21,6 +21,10 @@ pub struct Config {
     pub model: String,
     /// Model for web search, called through /responses with the web_search tool.
     pub search_model: String,
+    /// Model that reads documents (scans, PDF pages) and describes them; it must accept pictures.
+    pub documents_model: String,
+    /// Embedding model (`/embeddings`) for search by meaning in old conversations; empty = search by words only.
+    pub embed_model: String,
     /// Speech recognition model, called through /audio/transcriptions.
     pub stt_model: String,
     /// Speech synthesis (`/audio/speech`) for `/v1/speech`; off while the model is empty.
@@ -173,6 +177,8 @@ impl Config {
                 .unwrap_or_default(),
             mcp,
             research_model: var("EBBI_RESEARCH_MODEL").unwrap_or_else(|| model.clone()),
+            documents_model: var("EBBI_DOCUMENTS_MODEL").unwrap_or_else(|| model.clone()),
+            embed_model: var("EBBI_EMBED_MODEL").unwrap_or_default(),
             model,
             answer_search_model: var("EBBI_ANSWER_SEARCH_MODEL").unwrap_or_default(),
             exa_key: var("EXA_API_KEY").unwrap_or_default(),

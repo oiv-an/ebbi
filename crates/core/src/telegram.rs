@@ -159,15 +159,32 @@ impl Telegram {
     /// Sends pictures: one as a photo, 2–10 as an album; the caption goes under the first one.
     /// Each item is (bytes, file name, MIME type). `as_file` keeps the original quality (no compression).
     pub async fn send_images(&self, chat_id: i64, thread_id: i64, items: Vec<(Vec<u8>, String, String)>, caption: &str, as_file: bool) -> Result<()> {
-        self.post_images(chat_id, thread_id, items, caption, as_file, false).await
+        self.post_images(chat_id, thread_id, items, caption, as_file, false).await.map(|_| ())
+    }
+
+    /// Uploads files (up to 10 as one album) without a notification and returns the sent messages in the same order:
+    /// `document.file_id` of each one opens the file again later.
+    pub async fn send_documents(&self, chat_id: i64, thread_id: i64, items: Vec<(Vec<u8>, String, String)>, caption: &str) -> Result<Vec<Value>> {
+        self.post_images(chat_id, thread_id, items, caption, true, true).await
+    }
+
+    /// Sends a file Telegram already has, by its `file_id`. A photo id is not accepted as a document, so it goes as a photo.
+    pub async fn send_known(&self, chat_id: i64, thread_id: i64, file_id: &str, caption: &str) -> Result<()> {
+        let mut b = Self::target(chat_id, thread_id);
+        b["caption"] = json!(caption.chars().take(1024).collect::<String>());
+        b["document"] = json!(file_id);
+        let Err(first) = self.call("sendDocument", &b).await else { return Ok(()) };
+        if let Some(o) = b.as_object_mut() { o.remove("document"); }
+        b["photo"] = json!(file_id);
+        self.call("sendPhoto", &b).await.map(|_| ()).map_err(|_| first)
     }
 
     /// Photos without a caption, a notification sound or popup.
     pub async fn send_images_silent(&self, chat_id: i64, thread_id: i64, items: Vec<(Vec<u8>, String, String)>) -> Result<()> {
-        self.post_images(chat_id, thread_id, items, "", false, true).await
+        self.post_images(chat_id, thread_id, items, "", false, true).await.map(|_| ())
     }
 
-    async fn post_images(&self, chat_id: i64, thread_id: i64, items: Vec<(Vec<u8>, String, String)>, caption: &str, as_file: bool, silent: bool) -> Result<()> {
+    async fn post_images(&self, chat_id: i64, thread_id: i64, items: Vec<(Vec<u8>, String, String)>, caption: &str, as_file: bool, silent: bool) -> Result<Vec<Value>> {
         use reqwest::multipart::{Form, Part};
         let caption: String = caption.chars().take(1024).collect();
         let kind = if as_file { "document" } else { "photo" };
@@ -177,9 +194,10 @@ impl Telegram {
             let (bytes, name, mime) = items.into_iter().next().unwrap();
             form = form.part(kind.to_string(), Part::bytes(bytes).file_name(name).mime_str(&mime)?);
             if !caption.is_empty() { form = form.text("caption", caption); }
+            // Without this Telegram may turn a file into an animation or a sticker, which has no `document`.
+            if as_file { form = form.text("disable_content_type_detection", "true"); }
             let method = if as_file { "sendDocument" } else { "sendPhoto" };
-            self.upload(method, form).await?;
-            return Ok(());
+            return Ok(vec![self.upload(method, form).await?]);
         }
         let mut media = Vec::new();
         for (i, (bytes, name, mime)) in items.into_iter().enumerate() {
@@ -190,8 +208,8 @@ impl Telegram {
             form = form.part(key, Part::bytes(bytes).file_name(name).mime_str(&mime)?);
         }
         form = form.text("media", Value::Array(media).to_string());
-        self.upload("sendMediaGroup", form).await?;
-        Ok(())
+        let sent = self.upload("sendMediaGroup", form).await?;
+        Ok(sent.as_array().cloned().unwrap_or_default())
     }
 
     /// Returns the new topic's `message_thread_id`.

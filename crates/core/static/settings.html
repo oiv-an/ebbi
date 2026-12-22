@@ -120,6 +120,35 @@
         font-size: 12px;
         color: var(--hint);
       }
+      form.key {
+        display: flex;
+        gap: 10px;
+        flex: 1 0 100%;
+      }
+      form.key input {
+        flex: 1;
+        min-width: 0;
+        padding: 8px 10px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--bg);
+        color: var(--text);
+        font: inherit;
+      }
+      form.key button {
+        padding: 8px 14px;
+        border: 0;
+        border-radius: 10px;
+        background: var(--accent);
+        color: var(--tg-theme-button-text-color, #fff);
+        font: inherit;
+      }
+      form.key button:disabled {
+        opacity: 0.35;
+      }
+      .warn {
+        color: var(--danger);
+      }
       button.del {
         flex: 0 0 auto;
         width: 34px;
@@ -151,6 +180,8 @@
     <div id="root" hidden>
       <h2 id="h-models"></h2>
       <div class="card" id="models"></div>
+      <h2 id="h-mcp"></h2>
+      <div class="card" id="mcp"></div>
       <h2 id="h-topics"></h2>
       <div class="card" id="topics"></div>
       <div id="version"></div>
@@ -172,10 +203,22 @@
         ? {
             models: "Модели",
             topics: "Темы",
+            mcp: "MCP-серверы",
+            key: "Пароль",
+            newKey: "Новый пароль",
+            save: "Сохранить",
+            tools: "инструментов",
+            wantsKey: "нужен пароль",
+            down: "нет связи",
+            encrypted: "пароль сохранён",
+            "key refused": "Сервер не принял пароль",
+            "server unavailable": "Сервер не отвечает",
+            "bad key": "В пароле недопустимые символы",
             main: "Основная",
             research: "Суб-агенты",
             search: "Поиск",
             answer_search: "Поиск-ответ",
+            documents: "Документы",
             stt: "Речь",
             image: "Изображения",
             off: "выкл",
@@ -186,10 +229,22 @@
         : {
             models: "Models",
             topics: "Topics",
+            mcp: "MCP servers",
+            key: "Key",
+            newKey: "New key",
+            save: "Save",
+            tools: "tools",
+            wantsKey: "key needed",
+            down: "no connection",
+            encrypted: "key saved",
+            "key refused": "The server refused the key",
+            "server unavailable": "The server does not answer",
+            "bad key": "The key has invalid characters",
             main: "Main",
             research: "Sub-agents",
             search: "Search",
             answer_search: "Answer search",
+            documents: "Documents",
             stt: "Speech",
             image: "Images",
             off: "off",
@@ -295,6 +350,67 @@
         });
       }
 
+      function alertText(text) {
+        if (tg && tg.showAlert && initData) tg.showAlert(text);
+        else window.alert(text);
+      }
+
+      function mcpRow(m) {
+        const row = el("div", "row");
+        row.style.flexWrap = "wrap";
+        const info = el("div", "grow");
+        const state = m.up
+          ? m.tools + " " + T.tools + (m.has_key ? " · " + T.encrypted : "")
+          : m.wants_key
+            ? T.wantsKey
+            : T.down;
+        info.append(
+          el("div", "name", m.name),
+          el("div", "sub", m.url),
+          el("div", m.up ? "sub" : "sub warn", state),
+        );
+        row.append(info);
+        if (!m.added) return row;
+
+        const del = el("button", "del", "✕");
+        del.onclick = async () => {
+          if (!(await ask(T.del + " «" + m.name + "»?"))) return;
+          del.disabled = true;
+          try {
+            await api("mcp/delete", { name: m.name });
+            row.remove();
+          } catch (e) {
+            del.disabled = false;
+            alertText(e.message);
+          }
+        };
+        const form = el("form", "key");
+        const input = el("input");
+        input.type = "password";
+        input.autocomplete = "new-password";
+        input.placeholder = m.has_key ? T.newKey : T.key;
+        const save = el("button", "", T.save);
+        save.disabled = true;
+        input.oninput = () => (save.disabled = !input.value.trim());
+        form.onsubmit = async (ev) => {
+          ev.preventDefault();
+          if (save.disabled) return;
+          save.disabled = true;
+          try {
+            const r = await api("mcp/key", { name: m.name, key: input.value });
+            row.replaceWith(mcpRow(r.server));
+            if (tg && tg.HapticFeedback)
+              tg.HapticFeedback.notificationOccurred("success");
+          } catch (e) {
+            save.disabled = false;
+            alertText(T[e.message] || e.message);
+          }
+        };
+        form.append(input, save);
+        row.append(del, form);
+        return row;
+      }
+
       function topicRow(t) {
         const row = el("div", "row");
         const info = el("div", "grow");
@@ -328,6 +444,8 @@
           const s = await api("state");
           document.getElementById("h-models").textContent = T.models;
           document.getElementById("h-topics").textContent = T.topics;
+          document.getElementById("h-mcp").textContent = T.mcp;
+          document.getElementById("mcp").replaceChildren(...s.mcp.map(mcpRow));
           document
             .getElementById("models")
             .replaceChildren(...s.models.map((m) => modelRow(m, s.available)));

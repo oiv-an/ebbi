@@ -14,6 +14,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # BrowserOS neo (AGPL-3.0-or-later, pulled from its registry): Chromium-based browser for agents
 # with a built-in MCP server (loopback :9010) and a noVNC viewer (:6080).
 FROM ghcr.io/browseros-ai/neo:${NEO_VERSION}
+# Documents: PDF text and pages (poppler), archives (bsdtar), pictures (ImageMagick with HEIC).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        poppler-utils poppler-data libarchive-tools imagemagick libheif-plugin-libde265 \
+    && rm -rf /var/lib/apt/lists/*
 RUN useradd --uid 10001 --create-home ebbi && mkdir -p /data /browser && chown ebbi:ebbi /data
 COPY --from=build /ebbi-core /usr/local/lib/ebbi/ebbi-core
 # `ebbi-core` on PATH runs the binary as user ebbi, also under `docker exec`.
