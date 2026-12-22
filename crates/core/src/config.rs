@@ -23,6 +23,11 @@ pub struct Config {
     pub search_model: String,
     /// Speech recognition model, called through /audio/transcriptions.
     pub stt_model: String,
+    /// Speech synthesis (`/audio/speech`) for `/v1/speech`; off while the model is empty.
+    pub tts_model: String,
+    pub tts_voice: String,
+    pub tts_base: String,
+    pub tts_key: String,
     /// Endpoint and key for speech recognition only (e.g. Groq Whisper); default = the main endpoint and key.
     pub stt_base: String,
     pub stt_key: String,
@@ -146,6 +151,12 @@ impl Config {
                 .unwrap_or_else(|| "This is a private assistant. It answers only its owner.".into()),
             language: var("EBBI_LANGUAGE").unwrap_or_else(|| "the language of the owner's messages".into()),
             group_id: var("EBBI_GROUP_ID").and_then(|v| v.parse().ok()),
+            tts_base: var("EBBI_TTS_BASE_URL")
+                .map(|v| v.trim_end_matches('/').to_string())
+                .unwrap_or_else(|| proxy_base.clone()),
+            tts_key: var("EBBI_TTS_API_KEY").unwrap_or_else(|| proxy_key.clone()),
+            tts_model: var("EBBI_TTS_MODEL").unwrap_or_default(),
+            tts_voice: var("EBBI_TTS_VOICE").unwrap_or_default(),
             stt_base: var("EBBI_STT_BASE_URL")
                 .map(|v| v.trim_end_matches('/').to_string())
                 .unwrap_or_else(|| proxy_base.clone()),

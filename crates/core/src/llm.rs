@@ -242,6 +242,28 @@ impl Llm {
         self.image_results(&v).await
     }
 
+    /// Speech synthesis (`/audio/speech`); returns the audio bytes and their MIME type.
+    pub async fn speech(&self, base: &str, key: &str, model: &str, voice: &str, text: &str) -> Result<(Vec<u8>, String)> {
+        let resp = self
+            .http
+            .post(format!("{base}/audio/speech"))
+            .bearer_auth(key)
+            .json(&json!({ "model": model, "voice": voice, "input": text }))
+            .send()
+            .await
+            .map_err(|e| anyhow!("speech request failed: {e}"))?;
+        let status = resp.status();
+        let request_id = request_id(resp.headers());
+        if !status.is_success() {
+            let short: String = resp.text().await.unwrap_or_default().chars().take(600).collect();
+            return Err(anyhow!("speech HTTP {status} (request {request_id}): {short}"));
+        }
+        let mime = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("audio/mpeg").to_string();
+        let audio = resp.bytes().await.map_err(|e| anyhow!("speech download failed: {e}"))?;
+        if audio.is_empty() { return Err(anyhow!("speech: empty audio (request {request_id})")); }
+        Ok((audio.to_vec(), mime))
+    }
+
     /// Speech recognition (`/audio/transcriptions`, any Whisper-compatible endpoint). Returns the recognized text.
     pub async fn transcribe(&self, model: &str, audio: Vec<u8>, filename: &str) -> Result<String> {
         // The file part carries an explicit Content-Type, like a browser or curl upload:

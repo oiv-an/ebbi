@@ -20,6 +20,11 @@ const LIST_LIMIT: usize = 400;
 const SQL_ROWS: usize = 200;
 /// Longest excerpt of one search hit passed to the model.
 const EXCERPT_LIMIT: usize = 1500;
+/// Default and largest number of messages returned by `topic_read`.
+const TOPIC_LINES: i64 = 40;
+const TOPIC_LINES_MAX: i64 = 300;
+/// What a topic description must contain: the agent picks topics by it.
+const ABOUT_HINT: &str = "Detailed description, 3-6 sentences: the subject, what exactly is discussed, projects, names and terms mentioned, decisions made, open questions. It is used to recognize the topic later";
 
 /// Tools a sub-agent never gets: it must not spawn further sub-agents, schedule work or write to the owner.
 const SUB_AGENT_DENY: &[&str] = &[
@@ -192,14 +197,20 @@ impl Tools {
                     "query": { "type": "string", "description": "Full, self-contained question" },
                     "size": { "type": "string", "enum": ["short", "medium", "long"], "description": "How detailed the answer must be; default `medium`" }
                 }), &["query"])),
-            ToolSpec::new("topic_list", "List known Telegram topics: chat id, thread id, name and a note of what each topic is about. Use it to find where something was discussed or where to write.", obj(json!({}), &[])),
-            ToolSpec::new("topic_update", "Rename a Telegram topic and/or update the one-line note of what it is about. Without ids it changes the current topic. Keep the note current when the subject of a topic changes.",
+            ToolSpec::new("topic_list", "List known Telegram topics: chat id, thread id, name, time of the last message and a description of what each topic is about. Use it to find where something was discussed or where to write.", obj(json!({}), &[])),
+            ToolSpec::new("topic_read", "Read the conversation of any topic: the last messages, or only those containing `query`. Use it to recall what was said there, to check whether it is the right topic, or to make an extract for another topic.",
+                obj(json!({
+                    "chat_id": { "type": "integer" }, "thread_id": { "type": "integer" },
+                    "query": { "type": "string", "description": "Only messages containing this text (a word stem works best)" },
+                    "limit": { "type": "integer", "description": "How many messages, default 40, up to 300" }
+                }), &["chat_id", "thread_id"])),
+            ToolSpec::new("topic_update", "Rename a Telegram topic and/or rewrite the description of what it is about. Without ids it changes the current topic. Keep the description current as the conversation develops.",
                 obj(json!({
                     "chat_id": { "type": "integer" }, "thread_id": { "type": "integer" },
                     "name": { "type": "string", "description": "New topic title, 2-4 words" },
-                    "about": { "type": "string", "description": "One short sentence: what this topic is about" }
+                    "about": { "type": "string", "description": ABOUT_HINT }
                 }), &[])),
-            ToolSpec::new("topic_send", "Send a message into another Telegram topic.",
+            ToolSpec::new("topic_send", "Send a message into another Telegram topic. It also becomes part of that topic's conversation, so you will remember it there. Use it to carry an extract or a summary from one topic to another.",
                 obj(json!({ "chat_id": { "type": "integer" }, "thread_id": { "type": "integer" }, "text": { "type": "string" } }),
                     &["chat_id", "thread_id", "text"])),
             ToolSpec::new("core_request", "Record something that must be added or fixed in your own core (a missing tool, a bug, an idea). The developer reads this list and implements it.",
@@ -216,7 +227,7 @@ impl Tools {
                 obj(json!({ "id": { "type": "integer" } }), &["id"])),
             // Topics live in the owner's private chat with the bot; a forum group is used only when configured.
             ToolSpec::new("topic_create", "Create a new Telegram topic in the chat with the owner; returns its thread id.",
-                obj(json!({ "name": { "type": "string" }, "about": { "type": "string", "description": "One short sentence: what this topic is about" } }), &["name"])),
+                obj(json!({ "name": { "type": "string" }, "about": { "type": "string", "description": ABOUT_HINT } }), &["name", "about"])),
         ];
         v.push(ToolSpec::new("research", "Deep research by a separate research agent: it works on its own with a strong model and all available search engines, cross-checks sources and returns a report with links. Use it for questions that need many sources, comparison, verification or a full picture; it takes from one to several minutes. For one quick fact use `web_search` instead. The research agent does not see this conversation: give it a full, self-contained question with all the context and what exactly the report must contain.",
             obj(json!({ "question": { "type": "string", "description": "Full, self-contained research task" } }), &["question"])));
@@ -256,6 +267,40 @@ impl Tools {
         v.extend(self.module_tools.iter().map(|(_, t)| t.clone()));
         v.extend(self.mcp.specs());
         v
+    }
+
+    /// Offered only while a voice phrase is being routed; executed by the agent loop through `topic_switch`.
+    pub fn switch_spec() -> ToolSpec {
+        ToolSpec::new("topic_switch", "Move this voice conversation to another topic: the phrase you are answering is handed over there and you answer it there with that topic's history. Give `thread_id` (and `chat_id`) of an existing topic, or `new_name` and `about` to create one. Call it alone, before any other work.",
+            obj(json!({
+                "chat_id": { "type": "integer" }, "thread_id": { "type": "integer" },
+                "new_name": { "type": "string", "description": "Title of a new topic, 2-4 words" },
+                "about": { "type": "string", "description": ABOUT_HINT }
+            }), &[]))
+    }
+
+    /// Finds or creates the topic the voice conversation moves to and makes it the current one.
+    pub async fn topic_switch(&self, args: &Value, ctx: &CallContext) -> Result<(i64, i64)> {
+        let (chat, thread) = match args["thread_id"].as_i64() {
+            Some(thread) => (args["chat_id"].as_i64().unwrap_or(ctx.chat_id), thread),
+            None => {
+                let name = args["new_name"].as_str().map(str::trim).filter(|v| !v.is_empty())
+                    .ok_or_else(|| anyhow!("give `thread_id` or `new_name`"))?;
+                self.create_topic(name, args["about"].as_str()).await?
+            }
+        };
+        if self.store.topic(chat, thread).is_none() { bail!("unknown topic; use topic_list"); }
+        if (chat, thread) == (ctx.chat_id, ctx.thread_id) { bail!("this is already the current topic; just answer"); }
+        self.store.set_current_topic(chat, thread)?;
+        Ok((chat, thread))
+    }
+
+    async fn create_topic(&self, name: &str, about: Option<&str>) -> Result<(i64, i64)> {
+        let chat = self.cfg.group_id.unwrap_or(self.cfg.owner_id);
+        let thread = self.tg.create_topic(chat, name).await?;
+        self.store.upsert_topic(chat, thread, name, "agent")?;
+        if let Some(about) = about { self.store.topic_describe(chat, thread, None, Some(about.trim()))?; }
+        Ok((chat, thread))
     }
 
     /// Tools of the research agent: the fast built-in search plus every configured search engine.
@@ -521,8 +566,27 @@ impl Tools {
                 if t.is_empty() { return Ok("(no topics yet)".into()); }
                 Ok(t.iter().map(|t| {
                     let about = if t.about.is_empty() { String::new() } else { format!(" — {}", t.about) };
-                    format!("chat {} thread {}: {}{about}", t.chat_id, t.thread_id, t.name)
+                    format!("chat {} thread {}: {} (last message {}){about}", t.chat_id, t.thread_id, t.name, time::format(t.last_ts, self.cfg.tz_offset_min))
                 }).collect::<Vec<_>>().join("\n"))
+            }
+            "topic_read" => {
+                let chat = args["chat_id"].as_i64().ok_or_else(|| anyhow!("missing `chat_id`"))?;
+                let thread = args["thread_id"].as_i64().ok_or_else(|| anyhow!("missing `thread_id`"))?;
+                let topic = self.store.topic(chat, thread).ok_or_else(|| anyhow!("unknown topic; use topic_list"))?;
+                let limit = args["limit"].as_i64().unwrap_or(TOPIC_LINES).clamp(1, TOPIC_LINES_MAX) as usize;
+                let lines = self.store.transcript(chat, thread, args["query"].as_str().unwrap_or("").trim(), limit)?;
+                if lines.is_empty() { return Ok(format!("(nothing found in «{}»)", topic.name)); }
+                // Newest lines matter most: when the text is too long, the oldest ones are dropped.
+                let (mut kept, mut size) = (Vec::new(), 0);
+                for l in lines.iter().rev() {
+                    let who = if l.role == "user" { "owner" } else { "you" };
+                    let line = format!("[{}] {who}: {}", time::format(l.ts, self.cfg.tz_offset_min), l.text);
+                    size += line.chars().count();
+                    if size > READ_LIMIT && !kept.is_empty() { break; }
+                    kept.push(line.chars().take(READ_LIMIT).collect::<String>());
+                }
+                kept.reverse();
+                Ok(format!("«{}», {} message(s):\n{}", topic.name, kept.len(), kept.join("\n\n")))
             }
             "topic_update" => {
                 let chat = args["chat_id"].as_i64().unwrap_or(ctx.chat_id);
@@ -541,13 +605,7 @@ impl Tools {
                 Ok("updated".into())
             }
             "topic_create" => {
-                let chat = self.cfg.group_id.unwrap_or(self.cfg.owner_id);
-                let name = s(args, "name")?;
-                let thread = self.tg.create_topic(chat, name).await?;
-                self.store.upsert_topic(chat, thread, name, "agent")?;
-                if let Some(about) = args["about"].as_str() {
-                    self.store.topic_describe(chat, thread, None, Some(about.trim()))?;
-                }
+                let (chat, thread) = self.create_topic(s(args, "name")?, args["about"].as_str()).await?;
                 Ok(format!("created: chat {chat} thread {thread}"))
             }
             "topic_send" => {
@@ -555,7 +613,13 @@ impl Tools {
                 let thread = args["thread_id"].as_i64().ok_or_else(|| anyhow!("missing `thread_id`"))?;
                 // Only chats the agent already lives in: never message arbitrary chat ids.
                 if self.store.topic(chat, thread).is_none() { bail!("unknown topic; use topic_list"); }
-                self.tg.send(chat, thread, s(args, "text")?).await?;
+                let text = s(args, "text")?;
+                self.tg.send(chat, thread, text).await?;
+                if (chat, thread) != (ctx.chat_id, ctx.thread_id) {
+                    let from = self.store.topic(ctx.chat_id, ctx.thread_id).map(|t| t.name).unwrap_or_default();
+                    self.store.add_note(chat, thread, &json!({ "role": "user", "content":
+                        format!("[your own message sent here from topic «{from}», not from the owner]\n{text}") }))?;
+                }
                 Ok("sent".into())
             }
             "core_request" => {

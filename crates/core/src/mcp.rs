@@ -19,6 +19,7 @@ const IMAGES_PER_CALL: usize = 4;
 const IMAGE_LIMIT: usize = 6_000_000;
 
 /// Image returned by a tool: MIME type and base64 data.
+#[derive(Clone)]
 pub struct Image {
     pub mime: String,
     pub data: String,

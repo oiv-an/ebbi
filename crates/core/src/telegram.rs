@@ -89,18 +89,29 @@ impl Telegram {
 
     /// Sends the answer as a rich Markdown message; falls back to plain text if Telegram rejects the markup.
     pub async fn send(&self, chat_id: i64, thread_id: i64, text: &str) -> Result<()> {
+        self.post(chat_id, thread_id, text, false).await
+    }
+
+    /// Like `send`, without a notification sound or popup.
+    pub async fn send_silent(&self, chat_id: i64, thread_id: i64, text: &str) -> Result<()> {
+        self.post(chat_id, thread_id, text, true).await
+    }
+
+    async fn post(&self, chat_id: i64, thread_id: i64, text: &str, silent: bool) -> Result<()> {
         let text = if text.trim().is_empty() { "…" } else { text };
         let mut rich_ok = true;
         for part in chunks(text, RICH_LIMIT) {
             if rich_ok {
                 let mut b = Self::target(chat_id, thread_id);
                 b["rich_message"] = json!({ "markdown": part });
+                b["disable_notification"] = json!(silent);
                 if self.call("sendRichMessage", &b).await.is_ok() { continue; }
                 rich_ok = false;
             }
             for plain in chunks(&part, PLAIN_LIMIT) {
                 let mut b = Self::target(chat_id, thread_id);
                 b["text"] = json!(plain);
+                b["disable_notification"] = json!(silent);
                 self.call("sendMessage", &b).await?;
             }
         }
@@ -148,10 +159,19 @@ impl Telegram {
     /// Sends pictures: one as a photo, 2–10 as an album; the caption goes under the first one.
     /// Each item is (bytes, file name, MIME type). `as_file` keeps the original quality (no compression).
     pub async fn send_images(&self, chat_id: i64, thread_id: i64, items: Vec<(Vec<u8>, String, String)>, caption: &str, as_file: bool) -> Result<()> {
+        self.post_images(chat_id, thread_id, items, caption, as_file, false).await
+    }
+
+    /// Photos without a caption, a notification sound or popup.
+    pub async fn send_images_silent(&self, chat_id: i64, thread_id: i64, items: Vec<(Vec<u8>, String, String)>) -> Result<()> {
+        self.post_images(chat_id, thread_id, items, "", false, true).await
+    }
+
+    async fn post_images(&self, chat_id: i64, thread_id: i64, items: Vec<(Vec<u8>, String, String)>, caption: &str, as_file: bool, silent: bool) -> Result<()> {
         use reqwest::multipart::{Form, Part};
         let caption: String = caption.chars().take(1024).collect();
         let kind = if as_file { "document" } else { "photo" };
-        let mut form = Form::new().text("chat_id", chat_id.to_string());
+        let mut form = Form::new().text("chat_id", chat_id.to_string()).text("disable_notification", silent.to_string());
         if thread_id != 0 { form = form.text("message_thread_id", thread_id.to_string()); }
         if items.len() == 1 {
             let (bytes, name, mime) = items.into_iter().next().unwrap();

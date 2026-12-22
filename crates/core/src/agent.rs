@@ -14,6 +14,17 @@ use crate::tools::Tools;
 
 /// Images of one tool round shown to the model.
 const MAX_IMAGES: usize = 4;
+/// Topics listed in the prompt (most recent first) and the longest description shown there.
+const PROMPT_TOPICS: usize = 30;
+const PROMPT_ABOUT: usize = 700;
+
+/// Added to the prompt while a voice phrase may still be moved to another topic.
+const ROUTING: &str = "\n\nThis phrase came by voice from a device without topics: you choose the topic. \
+The current topic is the one {owner} talked in last. Stay in it by default, also for short or unclear phrases and follow-ups. \
+Call `topic_switch` (alone, first, before any other tool or text) when {owner} says the subject changes, asks for another topic, \
+says you already talked about this elsewhere, or clearly speaks about the subject of another topic. \
+Pick the topic by the descriptions above; when several could fit, check with `topic_read`. \
+If no topic fits the new subject, create one with `topic_switch` and `new_name`. Do not ask which topic to use unless it is impossible to tell.";
 
 /// Main memory block: always in the prompt. It links to other memory files the model opens on demand.
 pub const MAIN_MEMORY: &str = "MEMORY.md";
@@ -46,10 +57,13 @@ Sub-agents do not see this conversation: give them complete instructions, then c
 - tools named `mcp_<server>_<tool>` come from connected external services.\n\
 - `browser_link` (when you have a browser): a one-time link for {owner} to watch and control your browser himself. \
 Call it every time a link is needed (a login, a QR code, a captcha, or he asks to look) and send the fresh link; an old link never works again.\n\
-- topics: every topic is a separate conversation. `topic_list` shows all topics with a note of what each is about, \
-so you know where things live; `topic_create` makes a new one, `topic_send` writes into another one, \
-`topic_update` renames a topic or rewrites its note. A new topic gets its first name automatically; \
-update the note when the subject of a topic changes, and do not rename a topic {owner} named.\n\
+- topics: every topic is a separate conversation; they are listed below with descriptions. `topic_read` opens the conversation of any topic, \
+`topic_create` makes a new one, `topic_send` writes into another one, `topic_update` renames a topic or rewrites its description. \
+To combine topics, read one with `topic_read`, make an extract (or take it whole when it is short) and send it with `topic_send` to the topic where the talk goes on; \
+when the talk goes on here, just use what you read. \
+Descriptions are how you recognize topics later: keep them detailed and rewrite the current one with `topic_update` \
+whenever the talk brings a new subject, decision, project or name it does not mention yet. \
+A new topic gets its first name automatically; do not rename a topic {owner} named.\n\
 - pictures: `send_image` sends pictures from the workspace to {owner} in this topic (several at once as an album). \
 Choose the way to make a picture yourself: schemes, diagrams, icons, banners and pictures with exact text — write an SVG file and send it with `send_image` \
 (it is rendered to PNG; check it with `image_view` first when it matters); photos, art, realistic or complex images — `image_generate`. \
@@ -62,6 +76,13 @@ write it (Markdown by default) with `fs_write` and send it with `send_file`.\n\
 A message starting with `[scheduled task` comes from your scheduler, not from {owner}: do what it says and answer for {owner}.\n\n\
 Work in a loop: call tools as many times as the task needs, check the result, then give the final answer. \
 Never claim something was saved or done unless the tool call succeeded.";
+
+/// How one turn of the agent ended.
+enum Turn {
+    Answer(String),
+    /// The phrase belongs to another topic (chat, thread); nothing of this turn is kept here.
+    Moved(i64, i64),
+}
 
 pub struct Agent {
     cfg: Config,
@@ -86,7 +107,21 @@ impl Agent {
         format!("topics/{chat_id}_{thread_id}.md")
     }
 
-    fn system_prompt(&self, chat_id: i64, thread_id: i64) -> String {
+    /// Topics with descriptions, most recently used first.
+    fn topics_block(&self) -> String {
+        let mut topics = self.store.topics().unwrap_or_default();
+        topics.sort_by_key(|t| std::cmp::Reverse(t.last_ts));
+        let mut p = String::from("\n\n===== topics (most recent first) =====");
+        for t in topics.iter().take(PROMPT_TOPICS) {
+            let about: String = if t.about.is_empty() { "(no description yet)".into() } else { t.about.chars().take(PROMPT_ABOUT).collect() };
+            p.push_str(&format!("\n- chat {} thread {} «{}», last message {}: {about}",
+                t.chat_id, t.thread_id, t.name, time::format(t.last_ts, self.cfg.tz_offset_min)));
+        }
+        if topics.len() > PROMPT_TOPICS { p.push_str(&format!("\n({} older topics: `topic_list`)", topics.len() - PROMPT_TOPICS)); }
+        p
+    }
+
+    fn system_prompt(&self, chat_id: i64, thread_id: i64, routing: bool) -> String {
         let read = |rel: &str| std::fs::read_to_string(self.cfg.memory_dir().join(rel)).unwrap_or_default();
         let topic_rel = Self::topic_file(chat_id, thread_id);
         let topic_name = self.store.topic(chat_id, thread_id).map(|t| t.name).unwrap_or_else(|| "(no name)".into());
@@ -98,6 +133,8 @@ impl Agent {
             time::offset_label(self.cfg.tz_offset_min),
             if topic_mem.trim().is_empty() { " (does not exist yet)" } else { "" },
         ));
+        p.push_str(&self.topics_block());
+        if routing { p.push_str(&ROUTING.replace("{owner}", &self.cfg.owner_name)); }
         p.push_str(&format!("\n\n===== memory/{MAIN_MEMORY} =====\n{}", read(MAIN_MEMORY)));
         if !topic_mem.trim().is_empty() {
             p.push_str(&format!("\n\n===== memory/{topic_rel} =====\n{topic_mem}"));
@@ -116,8 +153,8 @@ impl Agent {
 
     /// The system prompt followed by the conversation.
     /// Memory may have been changed by a tool in the previous round, so it is rebuilt every round.
-    fn prompt(&self, chat_id: i64, thread_id: i64, messages: &[Value]) -> Vec<Value> {
-        let mut prompt = vec![json!({ "role": "system", "content": self.system_prompt(chat_id, thread_id) })];
+    fn prompt(&self, chat_id: i64, thread_id: i64, messages: &[Value], routing: bool) -> Vec<Value> {
+        let mut prompt = vec![json!({ "role": "system", "content": self.system_prompt(chat_id, thread_id, routing) })];
         prompt.extend(messages.iter().cloned());
         prompt
     }
@@ -130,13 +167,42 @@ impl Agent {
 
     /// Like `handle`, with pictures the owner sent; the model sees them on this turn only.
     pub async fn handle_with(&self, chat_id: i64, thread_id: i64, text: &str, pictures: Vec<Image>, progress: Option<&Progress>) -> String {
+        match self.turn(chat_id, thread_id, text, pictures, progress, false).await {
+            Turn::Answer(answer) => answer,
+            // Impossible without routing: `topic_switch` is not offered.
+            Turn::Moved(..) => String::new(),
+        }
+    }
+
+    /// Handles a voice phrase that has no topic of its own: it starts in the topic the owner talked in last,
+    /// and the model may move it to another one. Returns the topic it was answered in and the answer.
+    pub async fn handle_routed(&self, text: &str, pictures: Vec<Image>) -> ((i64, i64), String) {
+        let (chat, thread, name) = match self.store.current_topic() {
+            Some(t) => (t.chat_id, t.thread_id, t.name),
+            None => {
+                let chat = self.cfg.owner_id;
+                if self.store.topic(chat, 0).is_none() { let _ = self.store.upsert_topic(chat, 0, "main", "human"); }
+                (chat, 0, "main".to_string())
+            }
+        };
+        match self.turn(chat, thread, text, pictures.clone(), None, true).await {
+            Turn::Answer(answer) => ((chat, thread), answer),
+            Turn::Moved(to_chat, to_thread) => {
+                eprintln!("voice moved {chat}/{thread} -> {to_chat}/{to_thread}");
+                let text = format!("{text}\n\n[system note: you moved this phrase here from topic «{name}»; the switch is done, answer the phrase]");
+                ((to_chat, to_thread), self.handle_with(to_chat, to_thread, &text, pictures, None).await)
+            }
+        }
+    }
+
+    async fn turn(&self, chat_id: i64, thread_id: i64, text: &str, pictures: Vec<Image>, progress: Option<&Progress>, routing: bool) -> Turn {
         let lock = self.lock_for((chat_id, thread_id));
         let _guard = lock.lock().await;
-        match self.run(chat_id, thread_id, text, pictures, progress).await {
-            Ok(answer) => answer,
+        match self.run(chat_id, thread_id, text, pictures, progress, routing).await {
+            Ok(turn) => turn,
             Err(e) => {
                 eprintln!("agent error in {chat_id}/{thread_id}: {e}");
-                format!("✕ {e}")
+                Turn::Answer(format!("✕ {e}"))
             }
         }
     }
@@ -150,9 +216,13 @@ impl Agent {
         json!({ "role": "user", "content": parts })
     }
 
-    async fn run(&self, chat_id: i64, thread_id: i64, text: &str, pictures: Vec<Image>, progress: Option<&Progress>) -> Result<String> {
+    async fn run(&self, chat_id: i64, thread_id: i64, text: &str, pictures: Vec<Image>, progress: Option<&Progress>, routing: bool) -> Result<Turn> {
         let ctx = CallContext { chat_id, thread_id };
-        let specs = self.tools.specs();
+        let mut specs = self.tools.specs();
+        if routing { specs.push(Tools::switch_spec()); }
+        // Messages sent here from other topics join the history before the new one.
+        self.store.flush_notes(chat_id, thread_id)?;
+        let mark = self.store.last_message_id()?;
         // History is read once; new messages are appended locally and persisted as they appear.
         let mut messages = self.store.history(chat_id, thread_id, self.cfg.history_limit)?;
         let user = json!({ "role": "user", "content": text });
@@ -168,14 +238,14 @@ impl Agent {
         }
 
         for _ in 0..self.cfg.max_steps {
-            let prompt = self.prompt(chat_id, thread_id, &messages);
+            let prompt = self.prompt(chat_id, thread_id, &messages, routing);
             let reply = match self.llm.chat(&crate::settings::model(&self.store, &self.cfg, "main"), &prompt, &specs, progress).await {
                 Ok(r) => r,
                 // The endpoint or the model may not accept images: repeat once without them.
                 Err(e) if image_at.is_some() => {
                     eprintln!("model call with images failed in {chat_id}/{thread_id}, repeating without them: {e}");
                     if let Some(i) = image_at.take() { messages.remove(i); }
-                    let prompt = self.prompt(chat_id, thread_id, &messages);
+                    let prompt = self.prompt(chat_id, thread_id, &messages, routing);
                     self.llm.chat(&crate::settings::model(&self.store, &self.cfg, "main"), &prompt, &specs, progress).await?
                 }
                 Err(e) => return Err(e),
@@ -189,13 +259,20 @@ impl Agent {
             messages.push(assistant);
 
             if calls.is_empty() {
-                return Ok(reply["content"].as_str().unwrap_or("").to_string());
+                return Ok(Turn::Answer(reply["content"].as_str().unwrap_or("").to_string()));
             }
             let mut images = Vec::new();
             for call in &calls {
                 let name = call["function"]["name"].as_str().unwrap_or("");
                 let raw = call["function"]["arguments"].as_str().unwrap_or("{}");
                 let (output, got) = match serde_json::from_str::<Value>(if raw.trim().is_empty() { "{}" } else { raw }) {
+                    Ok(args) if routing && name == "topic_switch" => match self.tools.topic_switch(&args, &ctx).await {
+                        Ok((chat, thread)) => {
+                            self.store.rollback(chat_id, thread_id, mark)?;
+                            return Ok(Turn::Moved(chat, thread));
+                        }
+                        Err(e) => (format!("ERROR: {e}"), Vec::new()),
+                    },
                     Ok(args) => self.tools.call_full(name, &args, &ctx).await,
                     Err(e) => (format!("ERROR: tool arguments are not valid JSON: {e}"), Vec::new()),
                 };
@@ -213,6 +290,6 @@ impl Agent {
                 messages.push(Self::picture_message("[system note, not a message from the owner: the images returned by the tool calls above]", &images));
             }
         }
-        Ok(format!("✕ лимит шагов ({}) исчерпан, задача не закончена", self.cfg.max_steps))
+        Ok(Turn::Answer(format!("✕ лимит шагов ({}) исчерпан, задача не закончена", self.cfg.max_steps)))
     }
 }

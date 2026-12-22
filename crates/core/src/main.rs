@@ -43,6 +43,9 @@ const ALBUM_WAIT: Duration = Duration::from_millis(1500);
 
 /// Marks dictated input for the model: recognition may distort names, numbers and terms.
 const VOICE_PREFIX: &str = "[voice message, transcribed by speech recognition; it may contain recognition errors]";
+/// Added to phrases of voice devices (`x-thread-id: auto`), whose screens are tiny.
+const DEVICE_PREFIX: &str = "[spoken through a voice device with a small text-only screen: answer in 1-5 short lines of plain text without Markdown; \
+send anything longer as a file or picture, it appears in the Telegram topic]";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -94,6 +97,7 @@ async fn main() -> Result<()> {
         .route("/health", axum::routing::get(|| async { axum::Json(json!({ "app": "ebbi-core", "version": VERSION })) }))
         .route("/v1/ask", axum::routing::post(api_ask))
         .route("/v1/voice", axum::routing::post(api_voice))
+        .route("/v1/speech", axum::routing::post(api_speech))
         // Settings Mini App opened from the bot's menu button; its API accepts only Telegram-signed
         // requests of the owner, see `settings.rs`.
         .route("/app", axum::routing::get(settings::page))
@@ -160,7 +164,57 @@ async fn api_run(app: &App, thread_id: i64, text: &str) -> String {
     app.agent.handle(chat_id, thread_id, text, None).await
 }
 
+/// One phrase of a voice device without topics, with an optional picture: the agent chooses the topic,
+/// the phrase and the answer are also posted there in Telegram.
+async fn device_turn(app: Arc<App>, spoken: String, picture: Option<Vec<u8>>) -> ApiReply {
+    use axum::http::StatusCode;
+    // A separate task: when the device drops the connection, the work still finishes and lands in Telegram.
+    let work = tokio::spawn(async move {
+        let words = if spoken.is_empty() { "(no words, only the picture: say briefly what is on it)" } else { &spoken };
+        let mut text = format!("{VOICE_PREFIX}\n{DEVICE_PREFIX}\n{words}");
+        let mut shown = Vec::new();
+        let mut post = None;
+        if let Some(bytes) = picture {
+            let (mime, ext) = images::sniff(&bytes).unwrap_or(("image/jpeg", "jpg"));
+            let name = format!("{}-device.{ext}", time::now());
+            let dir = app.cfg.workspace_dir().join("inbox");
+            let _ = tokio::fs::create_dir_all(&dir).await;
+            match tokio::fs::write(dir.join(&name), &bytes).await {
+                Ok(()) => text.push_str(&format!("\n\n[the owner attached a picture taken with the camera of the device, saved in the workspace: inbox/{name}]")),
+                Err(e) => {
+                    eprintln!("device picture not saved: {e}");
+                    text.push_str("\n\n[the owner attached a picture taken with the camera of the device; it could not be saved in the workspace]");
+                }
+            }
+            match images::for_model(&bytes, mime) {
+                Some(im) => shown.push(im),
+                None => text.push_str("\n[the picture is too large to be shown to you]"),
+            }
+            post = Some((bytes, name, mime.to_string()));
+        }
+        let ((chat, thread), answer) = app.agent.handle_routed(&text, shown).await;
+        let topic = app.store.topic(chat, thread).map(|t| t.name).unwrap_or_default();
+        // Silent: a phone notification could pop up on the device over the answer.
+        let mut posts = Vec::new();
+        if !spoken.is_empty() { posts.push(format!("🎤 {spoken}")); }
+        posts.push(answer.clone());
+        if let Some(item) = post {
+            if let Err(e) = app.tg.send_images_silent(chat, thread, vec![item]).await { eprintln!("device picture post to {chat}/{thread}: {e}"); }
+        }
+        for text in posts {
+            if let Err(e) = app.tg.send_silent(chat, thread, &text).await { eprintln!("voice post to {chat}/{thread}: {e}"); }
+        }
+        json!({ "ok": true, "text": spoken, "answer": answer, "topic": topic, "thread_id": thread })
+    });
+    match work.await {
+        Ok(v) => (StatusCode::OK, axum::Json(v)),
+        Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &format!("agent task failed: {e}")),
+    }
+}
+
 /// `POST /v1/ask` with JSON `{"text": "...", "thread_id": 0}` → `{"ok": true, "answer": "..."}`.
+/// With `"thread_id": "auto"` it works like `/v1/voice` with `x-thread-id: auto` for text recognized on the device;
+/// `image` (base64) adds a picture, and then `text` may be empty.
 async fn api_ask(
     axum::extract::State(app): axum::extract::State<Arc<App>>,
     headers: axum::http::HeaderMap,
@@ -168,6 +222,14 @@ async fn api_ask(
 ) -> ApiReply {
     if let Err(e) = api_auth(&app, &headers) { return e; }
     let text = body["text"].as_str().unwrap_or("").trim();
+    if body["thread_id"] == "auto" {
+        let picture = match body["image"].as_str().filter(|v| !v.is_empty()).map(images::decode_base64).transpose() {
+            Ok(p) => p,
+            Err(e) => return api_error(axum::http::StatusCode::BAD_REQUEST, &e.to_string()),
+        };
+        if text.is_empty() && picture.is_none() { return api_error(axum::http::StatusCode::BAD_REQUEST, "`text` and `image` are empty"); }
+        return device_turn(app, text.to_string(), picture).await;
+    }
     if text.is_empty() { return api_error(axum::http::StatusCode::BAD_REQUEST, "`text` is empty"); }
     let answer = api_run(&app, body["thread_id"].as_i64().unwrap_or(0), text).await;
     (axum::http::StatusCode::OK, axum::Json(json!({ "ok": true, "answer": answer })))
@@ -175,6 +237,8 @@ async fn api_ask(
 
 /// `POST /v1/voice` with the raw audio file as the body (optional headers `x-thread-id`, `x-file-name`)
 /// → `{"ok": true, "text": "<recognized>", "answer": "..."}`.
+/// With `x-thread-id: auto` the agent chooses the topic herself, the phrase and the answer are also posted
+/// there in Telegram, and the reply has `topic` (name) and `thread_id`.
 async fn api_voice(
     axum::extract::State(app): axum::extract::State<Arc<App>>,
     headers: axum::http::HeaderMap,
@@ -184,6 +248,7 @@ async fn api_voice(
     if let Err(e) = api_auth(&app, &headers) { return e; }
     if body.is_empty() { return api_error(StatusCode::BAD_REQUEST, "empty body"); }
     let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let auto = header("x-thread-id").is_some_and(|v| v.trim() == "auto");
     let thread_id = header("x-thread-id").and_then(|v| v.parse().ok()).unwrap_or(0);
     let name = header("x-file-name").unwrap_or_else(|| "audio.ogg".into());
     let spoken = match app.llm.transcribe(&settings::model(&app.store, &app.cfg, "stt"), body.to_vec(), &name).await {
@@ -196,8 +261,49 @@ async fn api_voice(
     if spoken.is_empty() {
         return (StatusCode::OK, axum::Json(json!({ "ok": true, "text": "", "answer": "" })));
     }
+    if auto { return device_turn(app, spoken, None).await; }
     let answer = api_run(&app, thread_id, &format!("{VOICE_PREFIX}\n{spoken}")).await;
     (StatusCode::OK, axum::Json(json!({ "ok": true, "text": spoken, "answer": answer })))
+}
+
+/// Longest text of one synthesis request (providers limit a clip to about 4096 characters).
+const SPEECH_LIMIT: usize = 4000;
+
+/// Leaves only what makes sense aloud: no links, no Markdown marks.
+fn speakable(text: &str) -> String {
+    let lines = text.lines().map(|line| {
+        line.split_whitespace()
+            .filter(|w| !w.contains("://"))
+            .map(|w| w.replace(|c| "*`#_|".contains(c), ""))
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    });
+    lines.filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n").chars().take(SPEECH_LIMIT).collect()
+}
+
+/// `POST /v1/speech` with JSON `{"text": "..."}` → audio bytes. 204 when nothing is left to say.
+async fn api_speech(
+    axum::extract::State(app): axum::extract::State<Arc<App>>,
+    headers: axum::http::HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> axum::response::Response {
+    use axum::{http::StatusCode, response::IntoResponse};
+    if let Err(e) = api_auth(&app, &headers) { return e.into_response(); }
+    let cfg = &app.cfg;
+    if cfg.tts_model.is_empty() { return api_error(StatusCode::NOT_FOUND, "speech synthesis is not configured (EBBI_TTS_MODEL)").into_response(); }
+    let text = speakable(body["text"].as_str().unwrap_or(""));
+    if text.is_empty() { return StatusCode::NO_CONTENT.into_response(); }
+    match app.llm.speech(&cfg.tts_base, &cfg.tts_key, &cfg.tts_model, &cfg.tts_voice, &text).await {
+        Ok((audio, mime)) => {
+            eprintln!("speech: {} chars -> {} bytes", text.chars().count(), audio.len());
+            ([(axum::http::header::CONTENT_TYPE, mime)], audio).into_response()
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            api_error(StatusCode::BAD_GATEWAY, &e.to_string()).into_response()
+        }
+    }
 }
 
 /// Scheduler: fires due tasks as messages to the agent in the task's topic and sends the answer there.
@@ -261,14 +367,14 @@ async fn poll_loop(app: Arc<App>) {
 }
 
 /// Names a new topic by the owner's first message there: renames it in Telegram and stores
-/// a one-line note of what it is about. The owner can rename the topic later; that name is kept.
+/// a description of what it is about. The owner can rename the topic later; that name is kept.
 async fn name_topic(app: Arc<App>, chat_id: i64, thread_id: i64, text: String) {
     let sample: String = text.trim_start_matches(VOICE_PREFIX).trim().chars().take(1500).collect();
     let messages = [
         json!({ "role": "system", "content": format!(
             "You name a chat topic by its first message. Reply with exactly two lines in {}: \
              line 1 is the topic title, 2-4 words, no quotes, no period at the end; \
-             line 2 is one short sentence saying what the topic is about. Nothing else.",
+             line 2 describes in 1-3 sentences what the topic is about, with the projects, names and terms mentioned. Nothing else.",
             app.cfg.language) }),
         json!({ "role": "user", "content": sample }),
     ];
@@ -284,7 +390,7 @@ async fn name_topic(app: Arc<App>, chat_id: i64, thread_id: i64, text: String) {
     let title: String = lines.next().unwrap_or("")
         .trim_matches(|c: char| matches!(c, '"' | '«' | '»' | '#' | '*' | '`' | '.' | ' '))
         .chars().take(60).collect();
-    let about: String = lines.next().unwrap_or("").chars().take(300).collect();
+    let about: String = lines.next().unwrap_or("").chars().take(700).collect();
     if title.is_empty() {
         let _ = app.store.topic_auto_name(chat_id, thread_id, true);
         return;
@@ -423,6 +529,9 @@ fn handle_message(app: &Arc<App>, chat_id: i64, thread_id: i64, msgs: Vec<Value>
         let _ = app.store.upsert_topic(chat_id, thread_id, &name, "human");
         if thread_id != 0 { let _ = app.store.topic_auto_name(chat_id, thread_id, true); }
     }
+
+    // Voice from a device continues where the owner talked last, Telegram included.
+    let _ = app.store.set_current_topic(chat_id, thread_id);
 
     let app = app.clone();
     let private = msg["chat"]["type"] == "private";

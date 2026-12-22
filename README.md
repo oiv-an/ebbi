@@ -62,6 +62,10 @@ Everything is set in `.env` (see `.env.example`).
 | `EBBI_STT_MODEL`           | no       | Speech recognition model, default `whisper-1`                                     |
 | `EBBI_STT_BASE_URL`        | no       | Separate endpoint for speech recognition (e.g. Groq); default `EBBI_API_BASE_URL` |
 | `EBBI_STT_API_KEY`         | no       | Key for that endpoint; default `EBBI_API_KEY`                                     |
+| `EBBI_TTS_MODEL` | no | Speech synthesis model for `/v1/speech`; empty = off |
+| `EBBI_TTS_VOICE` | no | Voice name or id, e.g. `alloy` |
+| `EBBI_TTS_BASE_URL` | no | Separate endpoint for synthesis; default `EBBI_API_BASE_URL` |
+| `EBBI_TTS_API_KEY` | no | Key for that endpoint; default `EBBI_API_KEY` |
 | `EBBI_RESEARCH_MODEL`      | no       | Sub-agents and the research agent; default `EBBI_MODEL`                           |
 | `EBBI_ANSWER_SEARCH_MODEL` | no       | Search model with built-in web access (e.g. `sonar-pro`); empty = off             |
 | `EXA_API_KEY`              | no       | Exa: semantic search for the research agent                                       |
@@ -99,7 +103,7 @@ EBBI_STT_MODEL=whisper-large-v3-turbo
 
 Enable topics for the bot in BotFather; the agent creates them in the private chat with `topic_create`. A forum group is optional: add the bot as admin with the right to manage topics, send `/id` there, put the chat id into `EBBI_GROUP_ID`.
 
-A topic you open gets its name after the first message; your own name is kept. The agent keeps a one-line note per topic (`topic_list`, `topic_update`).
+A topic you open gets its name after the first message; your own name is kept. The agent keeps a detailed description of every topic (`topic_list`, `topic_update`) and finds the right conversation by it. It can read any topic (`topic_read`) and carry an extract into another one (`topic_send`), where it stays part of the conversation.
 
 Commands: `/id` shows chat and topic ids, `/reset` clears the history of the topic (memory stays).
 
@@ -157,6 +161,30 @@ curl -s http://127.0.0.1:8787/v1/voice \
 ```
 
 For outside access put a TLS reverse proxy in front with a long read timeout.
+
+### Voice devices
+
+Any device that can send an HTTP request can talk to Ebbi: smart glasses, a phone, a speaker, a watch. With the topic set to `auto` the agent continues the last conversation, moves to another topic when the subject changes, or creates a new one. The phrase, the picture and the answer also appear in that Telegram topic, without a notification. Answers are kept short for small screens.
+
+```bash
+# voice in, answer out; the agent picks the topic
+curl -s http://127.0.0.1:8787/v1/voice \
+  -H "Authorization: Bearer $EBBI_HTTP_KEY" -H "x-thread-id: auto" -H "x-file-name: phrase.ogg" \
+  --data-binary @phrase.ogg
+# {"ok": true, "text": "...", "answer": "...", "topic": "...", "thread_id": 123}
+
+# text recognized on the device, with an optional picture (base64)
+curl -s http://127.0.0.1:8787/v1/ask \
+  -H "Authorization: Bearer $EBBI_HTTP_KEY" -H "Content-Type: application/json" \
+  -d '{"thread_id": "auto", "text": "What is this?", "image": "<base64>"}'
+
+# read an answer aloud: returns audio
+curl -s http://127.0.0.1:8787/v1/speech \
+  -H "Authorization: Bearer $EBBI_HTTP_KEY" -H "Content-Type: application/json" \
+  -d '{"text": "Hello"}' -o answer.mp3
+```
+
+`/v1/speech` needs `EBBI_TTS_MODEL`; links and Markdown marks are not read aloud. Answers may take minutes when the agent uses tools: set a long client timeout.
 
 ### Data
 
@@ -237,6 +265,10 @@ docker logs -f ebbi
 | `EBBI_STT_MODEL`           | нет         | Модель распознавания речи, по умолчанию `whisper-1`                             |
 | `EBBI_STT_BASE_URL`        | нет         | Отдельный эндпоинт для распознавания (например Groq); иначе `EBBI_API_BASE_URL` |
 | `EBBI_STT_API_KEY`         | нет         | Ключ этого эндпоинта; иначе `EBBI_API_KEY`                                      |
+| `EBBI_TTS_MODEL` | нет | Модель озвучки для `/v1/speech`; пусто = выключено |
+| `EBBI_TTS_VOICE` | нет | Имя или id голоса, например `alloy` |
+| `EBBI_TTS_BASE_URL` | нет | Отдельный эндпоинт озвучки; иначе `EBBI_API_BASE_URL` |
+| `EBBI_TTS_API_KEY` | нет | Ключ этого эндпоинта; иначе `EBBI_API_KEY` |
 | `EBBI_RESEARCH_MODEL`      | нет         | Суб-агенты и исследователь; иначе `EBBI_MODEL`                                  |
 | `EBBI_ANSWER_SEARCH_MODEL` | нет         | Поисковая модель со встроенным доступом в сеть (например `sonar-pro`)           |
 | `EXA_API_KEY`              | нет         | Exa: семантический поиск для исследователя                                      |
@@ -274,7 +306,7 @@ EBBI_STT_MODEL=whisper-large-v3-turbo
 
 Включите темы для бота в BotFather; агент создаёт их в личном чате через `topic_create`. Форум-группа не обязательна: добавьте бота админом с правом управлять темами, отправьте там `/id`, id чата — в `EBBI_GROUP_ID`.
 
-Тема, которую вы открыли, получает название после первого сообщения; ваше название сохраняется. Для каждой темы агент ведёт однострочную заметку (`topic_list`, `topic_update`).
+Тема, которую вы открыли, получает название после первого сообщения; ваше название сохраняется. Для каждой темы агент ведёт подробное описание (`topic_list`, `topic_update`) и по нему находит нужный разговор. Он может прочитать любую тему (`topic_read`) и перенести выжимку в другую (`topic_send`), там она остаётся частью разговора.
 
 Команды: `/id` — id чата и темы, `/reset` — очистить историю темы (память остаётся).
 
@@ -332,6 +364,30 @@ curl -s http://127.0.0.1:8787/v1/voice \
 ```
 
 Для доступа снаружи поставьте обратный прокси с TLS и долгим таймаутом чтения.
+
+### Голосовые устройства
+
+С Эбби может говорить любое устройство, которое умеет отправить HTTP-запрос: умные очки, телефон, колонка, часы. С темой `auto` агент продолжает последний разговор, переходит в другую тему, когда меняется предмет, или создаёт новую. Фраза, картинка и ответ появляются и в этой теме Telegram, без уведомления. Ответы короткие, под маленький экран.
+
+```bash
+# голос на вход, ответ на выход; тему выбирает агент
+curl -s http://127.0.0.1:8787/v1/voice \
+  -H "Authorization: Bearer $EBBI_HTTP_KEY" -H "x-thread-id: auto" -H "x-file-name: phrase.ogg" \
+  --data-binary @phrase.ogg
+# {"ok": true, "text": "...", "answer": "...", "topic": "...", "thread_id": 123}
+
+# текст, распознанный на устройстве, и при желании картинка (base64)
+curl -s http://127.0.0.1:8787/v1/ask \
+  -H "Authorization: Bearer $EBBI_HTTP_KEY" -H "Content-Type: application/json" \
+  -d '{"thread_id": "auto", "text": "Что это?", "image": "<base64>"}'
+
+# озвучить ответ: возвращает аудио
+curl -s http://127.0.0.1:8787/v1/speech \
+  -H "Authorization: Bearer $EBBI_HTTP_KEY" -H "Content-Type: application/json" \
+  -d '{"text": "Привет"}' -o answer.mp3
+```
+
+Для `/v1/speech` нужен `EBBI_TTS_MODEL`; ссылки и разметка Markdown вслух не читаются. Когда агент работает с инструментами, ответ может занять минуты: ставьте большой таймаут.
 
 ### Данные
 
