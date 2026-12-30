@@ -71,10 +71,35 @@ pub fn load(path: &Path) -> Result<(Vec<u8>, String, String)> {
     Ok((bytes, name, mime.into()))
 }
 
+/// A picture for the screen of a device: PNG on white that fits into `w` x `h` pixels. Done by ImageMagick (installed in the image).
+pub async fn for_screen(bytes: Vec<u8>, (w, h): (u32, u32)) -> Result<Vec<u8>> {
+    use tokio::io::AsyncWriteExt;
+    let (_, ext) = sniff(&bytes).ok_or_else(|| anyhow!("unknown picture type"))?;
+    // The explicit format keeps ImageMagick from guessing; [0] = the first frame of an animation.
+    let mut child = tokio::process::Command::new("convert")
+        .args(["-limit", "memory", "256MiB", "-limit", "map", "512MiB", &format!("{ext}:-[0]"), "-auto-orient", "-background", "white", "-flatten",
+            "-resize", &format!("{w}x{h}>"), "-strip", "png:-"])
+        .env_clear().env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
+        .kill_on_drop(true).spawn()?;
+    let mut input = child.stdin.take().ok_or_else(|| anyhow!("no input pipe"))?;
+    let feed = tokio::spawn(async move { let _ = input.write_all(&bytes).await; });
+    let out = tokio::time::timeout(std::time::Duration::from_secs(20), child.wait_with_output()).await.map_err(|_| anyhow!("resizing took too long"))??;
+    feed.abort();
+    if !out.status.success() || out.stdout.is_empty() {
+        return Err(anyhow!("resizing failed: {}", String::from_utf8_lossy(&out.stderr).chars().take(200).collect::<String>()));
+    }
+    Ok(out.stdout)
+}
+
 /// The picture as the model sees it; `None` when it is too large.
 pub fn for_model(bytes: &[u8], mime: &str) -> Option<Image> {
     let data = base64::engine::general_purpose::STANDARD.encode(bytes);
     (data.len() <= MODEL_LIMIT).then(|| Image { mime: mime.to_string(), data })
+}
+
+pub fn encode_base64(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
 pub fn decode_base64(text: &str) -> Result<Vec<u8>> {

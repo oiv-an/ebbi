@@ -158,8 +158,8 @@ impl Telegram {
 
     /// Sends pictures: one as a photo, 2–10 as an album; the caption goes under the first one.
     /// Each item is (bytes, file name, MIME type). `as_file` keeps the original quality (no compression).
-    pub async fn send_images(&self, chat_id: i64, thread_id: i64, items: Vec<(Vec<u8>, String, String)>, caption: &str, as_file: bool) -> Result<()> {
-        self.post_images(chat_id, thread_id, items, caption, as_file, false).await.map(|_| ())
+    pub async fn send_images(&self, chat_id: i64, thread_id: i64, items: Vec<(Vec<u8>, String, String)>, caption: &str, as_file: bool, silent: bool) -> Result<()> {
+        self.post_images(chat_id, thread_id, items, caption, as_file, silent).await.map(|_| ())
     }
 
     /// Uploads files (up to 10 as one album) without a notification and returns the sent messages in the same order:

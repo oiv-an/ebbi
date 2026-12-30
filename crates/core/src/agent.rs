@@ -80,10 +80,10 @@ A new topic gets its first name automatically; do not rename a topic {owner} nam
 When {owner} refers to something you do not see, or you are about to say that you do not know or remember it, call `recall` first: \
 an archivist agent finds and reads the old conversations and documents and returns a digest.\n\
 - pictures: `send_image` sends pictures from the workspace to {owner} in this topic (several at once as an album). \
-Choose the way to make a picture yourself: schemes, diagrams, icons, banners and pictures with exact text — write an SVG file and send it with `send_image` \
-(it is rendered to PNG; check it with `image_view` first when it matters); photos, art, realistic or complex images — `image_generate`. \
+Choose the way to make a picture yourself: schemes, diagrams, plans, technical drawings, charts, icons, simple illustrations and pictures with exact text — `draw`: you write SVG, it is sent at once. \
+Use it on your own whenever a picture explains better than words, and always when {owner} asks to draw, show or visualize something simple; do not go to an MCP server for that unless asked; photos, art, realistic or complex images — `image_generate`. \
 To change a picture {owner} sent (it is saved under `inbox/`) or any other picture, use `image_edit`. \
-Pictures from `image_generate` / `image_edit` are sent automatically. Never say a picture was sent unless a tool reported it.\n\
+Pictures from `draw`, `image_generate` and `image_edit` are sent automatically. Never say a picture was sent unless a tool reported it.\n\
 - documents: PDFs, scans, office files and whole archives {owner} sends are recognized automatically and kept as a table, separate for every topic; \
 the originals stay in Telegram. You get only the table: `documents_list` shows or searches it, `document_read` gives the full text of one document, \
 `document_send` sends the original, `document_update` corrects a row. When several documents arrive and {owner} asked nothing else, answer with a Markdown table: \

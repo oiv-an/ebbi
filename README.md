@@ -24,7 +24,7 @@ A small, fast personal AI agent in Rust. One binary in Docker, a Telegram bot as
 <table>
 <tr><td width="200"><b>Telegram</b></td><td width="640">Private chat or a forum group; every topic is a separate conversation with its own history and memory</td></tr>
 <tr><td width="200"><b>Voice</b></td><td width="640">Voice messages, audio files and video notes are handled like text (any Whisper-compatible endpoint)</td></tr>
-<tr><td width="200"><b>Devices</b></td><td width="640">Glasses, a phone, a speaker or your own service talk to the same agent over the HTTP API</td></tr>
+<tr><td width="200"><b>Devices</b></td><td width="640">Glasses, a phone, a live voice assistant or your own service talk to the same agent over the HTTP API, receive drawn pictures for their screen and update their apps</td></tr>
 <tr><td width="200"><b>Settings app</b></td><td width="640">Telegram Mini App: a model for every job, topics, MCP servers and their keys</td></tr>
 </table>
 
@@ -45,7 +45,7 @@ A small, fast personal AI agent in Rust. One binary in Docker, a Telegram bot as
 <tr><td width="200"><b>Browser</b></td><td width="640">Built into the image; sends screenshots, a one-time link lets you watch and take over</td></tr>
 <tr><td width="200"><b>Sub-agents</b></td><td width="640">Side work in a fresh context, several in parallel; the one working with MCP servers remembers its search for an hour</td></tr>
 <tr><td width="200"><b>Scheduler</b></td><td width="640">Sets reminders and recurring tasks for itself</td></tr>
-<tr><td width="200"><b>Pictures and files</b></td><td width="640">Takes photos and albums, draws SVG, generates and edits pictures, sends reports as files</td></tr>
+<tr><td width="200"><b>Pictures and files</b></td><td width="640">Draws schemes, plans and charts itself and sends them at once, also to a device's screen; takes photos and albums, generates and edits pictures, sends reports as files</td></tr>
 <tr><td width="200"><b>Restart-safe</b></td><td width="640">An answer interrupted by a restart is finished afterwards</td></tr>
 </table>
 
@@ -89,42 +89,42 @@ flowchart LR
 
 Everything is set in `.env` (see `.env.example`).
 
-| Variable                   | Required | Meaning                                                                           |
-| -------------------------- | -------- | --------------------------------------------------------------------------------- |
-| `EBBI_BOT_TOKEN`           | yes      | Telegram bot token                                                                |
-| `EBBI_OWNER_ID`            | yes      | Telegram user id allowed to talk to the agent                                     |
-| `EBBI_API_KEY`             | yes      | Key for the model endpoint                                                        |
-| `EBBI_MODEL`               | yes      | Main model (`/chat/completions` with tool calls)                                  |
-| `EBBI_API_BASE_URL`        | no       | OpenAI-compatible base URL, default `https://api.openai.com/v1`                   |
-| `EBBI_SEARCH_MODEL`        | no       | Web search model (`/responses` + `web_search`); default `EBBI_MODEL`              |
-| `EBBI_STT_MODEL`           | no       | Speech recognition model, default `whisper-1`                                     |
-| `EBBI_STT_BASE_URL`        | no       | Separate endpoint for speech recognition (e.g. Groq); default `EBBI_API_BASE_URL` |
-| `EBBI_STT_API_KEY`         | no       | Key for that endpoint; default `EBBI_API_KEY`                                     |
-| `EBBI_TTS_MODEL`           | no       | Speech synthesis model for `/v1/speech`; empty = off                              |
-| `EBBI_TTS_VOICE`           | no       | Voice name or id, e.g. `alloy`                                                    |
-| `EBBI_TTS_BASE_URL`        | no       | Separate endpoint for synthesis; default `EBBI_API_BASE_URL`                      |
-| `EBBI_TTS_API_KEY`         | no       | Key for that endpoint; default `EBBI_API_KEY`                                     |
-| `EBBI_RESEARCH_MODEL`      | no       | Sub-agents and the research agent; default `EBBI_MODEL`                           |
-| `EBBI_ANSWER_SEARCH_MODEL` | no       | Search model with built-in web access (e.g. `sonar-pro`); empty = off             |
-| `EBBI_DOCUMENTS_MODEL`     | no       | Reads documents, must accept pictures; default `EBBI_MODEL`                       |
-| `EBBI_EMBED_MODEL`         | no       | Embeddings for archive search by meaning; empty = words only                      |
-| `EXA_API_KEY`              | no       | Exa: semantic search for the research agent                                       |
-| `PARALLEL_API_KEY`         | no       | Parallel: search with long excerpts for the research agent                        |
-| `EBBI_OWNER_NAME`          | no       | How the agent calls you                                                           |
-| `EBBI_LANGUAGE`            | no       | Language of the answers; default: the language of your messages                   |
-| `EBBI_STRANGER_REPLY`      | no       | Auto-reply to other users; `off` = silent                                         |
-| `EBBI_GROUP_ID`            | no       | Forum group for new topics; default: the private chat                             |
-| `EBBI_MCP`                 | no       | MCP servers: `name=url,name2=url2`; token in `EBBI_MCP_<NAME>_KEY`                |
+| Variable                   | Required | Meaning                                                                            |
+| -------------------------- | -------- | ---------------------------------------------------------------------------------- |
+| `EBBI_BOT_TOKEN`           | yes      | Telegram bot token                                                                 |
+| `EBBI_OWNER_ID`            | yes      | Telegram user id allowed to talk to the agent                                      |
+| `EBBI_API_KEY`             | yes      | Key for the model endpoint                                                         |
+| `EBBI_MODEL`               | yes      | Main model (`/chat/completions` with tool calls)                                   |
+| `EBBI_API_BASE_URL`        | no       | OpenAI-compatible base URL, default `https://api.openai.com/v1`                    |
+| `EBBI_SEARCH_MODEL`        | no       | Web search model (`/responses` + `web_search`); default `EBBI_MODEL`               |
+| `EBBI_STT_MODEL`           | no       | Speech recognition model, default `whisper-1`                                      |
+| `EBBI_STT_BASE_URL`        | no       | Separate endpoint for speech recognition (e.g. Groq); default `EBBI_API_BASE_URL`  |
+| `EBBI_STT_API_KEY`         | no       | Key for that endpoint; default `EBBI_API_KEY`                                      |
+| `EBBI_TTS_MODEL`           | no       | Speech synthesis model for `/v1/speech`; empty = off                               |
+| `EBBI_TTS_VOICE`           | no       | Voice name or id, e.g. `alloy`                                                     |
+| `EBBI_TTS_BASE_URL`        | no       | Separate endpoint for synthesis; default `EBBI_API_BASE_URL`                       |
+| `EBBI_TTS_API_KEY`         | no       | Key for that endpoint; default `EBBI_API_KEY`                                      |
+| `EBBI_RESEARCH_MODEL`      | no       | Sub-agents and the research agent; default `EBBI_MODEL`                            |
+| `EBBI_ANSWER_SEARCH_MODEL` | no       | Search model with built-in web access (e.g. `sonar-pro`); empty = off              |
+| `EBBI_DOCUMENTS_MODEL`     | no       | Reads documents, must accept pictures; default `EBBI_MODEL`                        |
+| `EBBI_EMBED_MODEL`         | no       | Embeddings for archive search by meaning; empty = words only                       |
+| `EXA_API_KEY`              | no       | Exa: semantic search for the research agent                                        |
+| `PARALLEL_API_KEY`         | no       | Parallel: search with long excerpts for the research agent                         |
+| `EBBI_OWNER_NAME`          | no       | How the agent calls you                                                            |
+| `EBBI_LANGUAGE`            | no       | Language of the answers; default: the language of your messages                    |
+| `EBBI_STRANGER_REPLY`      | no       | Auto-reply to other users; `off` = silent                                          |
+| `EBBI_GROUP_ID`            | no       | Forum group for new topics; default: the private chat                              |
+| `EBBI_MCP`                 | no       | MCP servers: `name=url,name2=url2`; token in `EBBI_MCP_<NAME>_KEY`                 |
 | `EBBI_REDIS_URL`           | no       | Redis for the sub-agent's memory, `redis://host:port`; set in `docker-compose.yml` |
-| `EBBI_MODULES`             | no       | Comma-separated base URLs of module services                                      |
-| `EBBI_TZ_OFFSET_MIN`       | no       | Local time as UTC offset in minutes, default `0`                                  |
-| `EBBI_MAX_STEPS`           | no       | Model/tool rounds per message, default `40`                                       |
-| `EBBI_HISTORY_LIMIT`       | no       | Stored messages of a topic in the prompt, default `60`                            |
-| `EBBI_HTTP_KEY`            | no       | Bearer key of the HTTP API; empty = API off                                       |
-| `EBBI_PUBLISH_PORT`        | no       | Host port (bound to `127.0.0.1`), default `8787`                                  |
-| `EBBI_PUBLIC_URL`          | no       | Public https address: settings app, browser links                                 |
-| `EBBI_REPO_URL`            | no       | Repository link on the landing page                                               |
-| `EBBI_BROWSER`             | no       | `off` = no built-in browser                                                       |
+| `EBBI_MODULES`             | no       | Comma-separated base URLs of module services                                       |
+| `EBBI_TZ_OFFSET_MIN`       | no       | Local time as UTC offset in minutes, default `0`                                   |
+| `EBBI_MAX_STEPS`           | no       | Model/tool rounds per message, default `40`                                        |
+| `EBBI_HISTORY_LIMIT`       | no       | Stored messages of a topic in the prompt, default `60`                             |
+| `EBBI_HTTP_KEY`            | no       | Bearer key of the HTTP API; empty = API off                                        |
+| `EBBI_PUBLISH_PORT`        | no       | Host port (bound to `127.0.0.1`), default `8787`                                   |
+| `EBBI_PUBLIC_URL`          | no       | Public https address: settings app, browser links                                  |
+| `EBBI_REPO_URL`            | no       | Repository link on the landing page                                                |
+| `EBBI_BROWSER`             | no       | `off` = no built-in browser                                                        |
 
 Model variables are defaults: the settings app changes the model of every job at run time. The endpoint must support `/chat/completions` with tool calls; without `/responses` or `/audio/transcriptions` only search or voice fails, the rest works.
 
@@ -209,6 +209,7 @@ Commands: `/id` shows chat and topic ids, `/reset` clears the history of the top
 - Document tools: `documents_list` (list, search), `document_read`, `document_send`, `document_add` (a photo of a document, a workspace file), `document_update`, `document_reread`, `document_delete`.
 - Limits: 20 MB per incoming file (Telegram Bot API); per archive 300 files, 300 MB unpacked, 2 nested levels; 60 scanned pages per document. Spreadsheets, old DOC/XLS and password-protected files are not read.
 - In: text files, saved to `workspace/inbox/` (`.md`, `.txt`, `.csv`, code; UTF-8, UTF-16, Windows-1251) are read at once: the first 30,000 characters go into the message, the rest is read with `fs_read` in parts.
+- `draw`: the agent writes SVG, it is rendered and sent in one step; the source stays in `workspace/images/` for later changes.
 - `send_image`: workspace pictures, several as an album; SVG is rendered to PNG.
 - `image_generate` / `image_edit`: the image model from the settings app (`/images/generations`, `/images/edits`); results in `workspace/images/`, sent automatically.
 - `image_view`: the model looks at a workspace picture.
@@ -286,6 +287,8 @@ For outside access put a TLS reverse proxy in front with a long read timeout.
 
 Any device that can send an HTTP request can talk to Ebbi: smart glasses, a phone, a speaker, a watch. With the topic set to `auto` the agent continues the last conversation, moves to another topic when the subject changes, or creates a new one. The phrase, the picture and the answer also appear in that Telegram topic, without a notification. Answers are kept short for small screens.
 
+A device with a screen adds the header `x-image-size: 440x300` (width and height in pixels): pictures the agent draws or sends in this turn come back in `images`, an array of up to 4 base64 PNGs.
+
 ```bash
 # voice in, answer out; the agent picks the topic
 curl -s http://127.0.0.1:8787/v1/voice \
@@ -298,6 +301,15 @@ curl -s http://127.0.0.1:8787/v1/ask \
   -H "Authorization: Bearer $EBBI_HTTP_KEY" -H "Content-Type: application/json" \
   -d '{"thread_id": "auto", "text": "What is this?", "image": "<base64>"}'
 
+# a task from a live voice assistant: waits up to `wait` seconds (50 at most), then goes on in the background
+curl -s http://127.0.0.1:8787/v1/assistant \
+  -H "Authorization: Bearer $EBBI_HTTP_KEY" -H "Content-Type: application/json" \
+  -d '{"text": "Compare these two hostings", "wait": 15}'
+# {"ok": true, "task": {"id": 1, "state": "running", ...}}; the result also comes to the Telegram topic
+
+# the latest 20 tasks with their results
+curl -s http://127.0.0.1:8787/v1/assistant -H "Authorization: Bearer $EBBI_HTTP_KEY"
+
 # read an answer aloud: returns audio
 curl -s http://127.0.0.1:8787/v1/speech \
   -H "Authorization: Bearer $EBBI_HTTP_KEY" -H "Content-Type: application/json" \
@@ -305,6 +317,8 @@ curl -s http://127.0.0.1:8787/v1/speech \
 ```
 
 `/v1/speech` needs `EBBI_TTS_MODEL`; links and Markdown marks are not read aloud. Answers may take minutes when the agent uses tools: set a long client timeout.
+
+`GET /v1/apps/<file>` returns a file from `data/apps/` with the same key: a device app can update itself from there.
 
 </details>
 
@@ -334,7 +348,7 @@ MIT © Ivan Olyanskiy. The bundled browser image keeps its own license (AGPL-3.0
 <table>
 <tr><td width="200"><b>Telegram</b></td><td width="640">Личный чат или форум-группа; каждая тема — отдельный разговор со своей историей и памятью</td></tr>
 <tr><td width="200"><b>Голос</b></td><td width="640">Голосовые, аудиофайлы и кружки обрабатываются как текст (любой Whisper-совместимый сервис)</td></tr>
-<tr><td width="200"><b>Устройства</b></td><td width="640">Очки, телефон, колонка или свой сервис говорят с тем же агентом через HTTP API</td></tr>
+<tr><td width="200"><b>Устройства</b></td><td width="640">Очки, телефон, живой голосовой помощник или свой сервис говорят с тем же агентом через HTTP API, получают схемы под размер своего экрана и обновляют приложения</td></tr>
 <tr><td width="200"><b>Приложение настроек</b></td><td width="640">Telegram Mini App: модель на каждую задачу, темы, MCP-серверы и их ключи</td></tr>
 </table>
 
@@ -355,7 +369,7 @@ MIT © Ivan Olyanskiy. The bundled browser image keeps its own license (AGPL-3.0
 <tr><td width="200"><b>Браузер</b></td><td width="640">Встроен в образ; присылает скриншоты, по одноразовой ссылке можно посмотреть и взять управление</td></tr>
 <tr><td width="200"><b>Суб-агенты</b></td><td width="640">Побочная работа в чистом контексте, несколько параллельно; тот, что работает с MCP-серверами, помнит свой поиск час</td></tr>
 <tr><td width="200"><b>Планировщик</b></td><td width="640">Сам ставит себе напоминания и повторяющиеся задачи</td></tr>
-<tr><td width="200"><b>Картинки и файлы</b></td><td width="640">Принимает фото и альбомы, рисует SVG, генерирует и редактирует картинки, присылает отчёты файлами</td></tr>
+<tr><td width="200"><b>Картинки и файлы</b></td><td width="640">Сам рисует схемы, чертежи и графики и сразу присылает, в том числе на экран устройства; принимает фото и альбомы, генерирует и редактирует картинки, присылает отчёты файлами</td></tr>
 <tr><td width="200"><b>Перезапуск без потерь</b></td><td width="640">Ответ, прерванный перезапуском, доделывает после него</td></tr>
 </table>
 
@@ -519,6 +533,7 @@ cargo build --release -p ebbi-core   # без Docker
 - Инструменты документов: `documents_list` (список, поиск), `document_read`, `document_send`, `document_add` (фото документа, файл из рабочей папки), `document_update`, `document_reread`, `document_delete`.
 - Пределы: 20 МБ на входящий файл (Telegram Bot API); на архив 300 файлов, 300 МБ после распаковки, 2 уровня вложенности; 60 отсканированных страниц на документ. Таблицы, старые DOC/XLS и файлы с паролем не читаются.
 - Вход: текстовые файлы, сохраняются в `workspace/inbox/` (`.md`, `.txt`, `.csv`, код; UTF-8, UTF-16, Windows-1251) читаются сразу: первые 30 000 символов попадают в сообщение, остальное агент дочитывает частями через `fs_read`.
+- `draw`: агент пишет SVG, рисунок сразу рендерится и отправляется; исходник остаётся в `workspace/images/` для правок.
 - `send_image`: картинки из рабочей папки, несколько — альбомом; SVG рендерится в PNG.
 - `image_generate` / `image_edit`: модель картинок из приложения настроек (`/images/generations`, `/images/edits`); результат в `workspace/images/`, отправляется сам.
 - `image_view`: модель смотрит на картинку из рабочей папки.
@@ -596,6 +611,8 @@ curl -s http://127.0.0.1:8787/v1/voice \
 
 С Эбби может говорить любое устройство, которое умеет отправить HTTP-запрос: умные очки, телефон, колонка, часы. С темой `auto` агент продолжает последний разговор, переходит в другую тему, когда меняется предмет, или создаёт новую. Фраза, картинка и ответ появляются и в этой теме Telegram, без уведомления. Ответы короткие, под маленький экран.
 
+Устройство с экраном добавляет заголовок `x-image-size: 440x300` (ширина и высота в пикселях): картинки, которые агент нарисовал или отправил в этом ответе, придут в `images` — массив до 4 PNG в base64.
+
 ```bash
 # голос на вход, ответ на выход; тему выбирает агент
 curl -s http://127.0.0.1:8787/v1/voice \
@@ -608,6 +625,15 @@ curl -s http://127.0.0.1:8787/v1/ask \
   -H "Authorization: Bearer $EBBI_HTTP_KEY" -H "Content-Type: application/json" \
   -d '{"thread_id": "auto", "text": "Что это?", "image": "<base64>"}'
 
+# задача от живого голосового помощника: ждёт до `wait` секунд (не больше 50), дальше работает в фоне
+curl -s http://127.0.0.1:8787/v1/assistant \
+  -H "Authorization: Bearer $EBBI_HTTP_KEY" -H "Content-Type: application/json" \
+  -d '{"text": "Сравни эти два хостинга", "wait": 15}'
+# {"ok": true, "task": {"id": 1, "state": "running", ...}}; результат придёт и в тему Telegram
+
+# последние 20 задач с результатами
+curl -s http://127.0.0.1:8787/v1/assistant -H "Authorization: Bearer $EBBI_HTTP_KEY"
+
 # озвучить ответ: возвращает аудио
 curl -s http://127.0.0.1:8787/v1/speech \
   -H "Authorization: Bearer $EBBI_HTTP_KEY" -H "Content-Type: application/json" \
@@ -615,6 +641,8 @@ curl -s http://127.0.0.1:8787/v1/speech \
 ```
 
 Для `/v1/speech` нужен `EBBI_TTS_MODEL`; ссылки и разметка Markdown вслух не читаются. Когда агент работает с инструментами, ответ может занять минуты: ставьте большой таймаут.
+
+`GET /v1/apps/<файл>` отдаёт файл из `data/apps/` по тому же ключу: приложение на устройстве может обновляться оттуда само.
 
 </details>
 

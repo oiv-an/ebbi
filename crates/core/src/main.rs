@@ -1,5 +1,6 @@
 mod agent;
 mod archive;
+mod assistant;
 mod config;
 mod documents;
 mod images;
@@ -53,9 +54,11 @@ const DOCUMENT_INLINE: usize = 30_000;
 const RESUME_AGE: i64 = 3600;
 
 /// Marks dictated input for the model: recognition may distort names, numbers and terms.
+/// Pictures of one answer returned to a voice device.
+const DEVICE_IMAGES: usize = 4;
 const VOICE_PREFIX: &str = "[voice message, transcribed by speech recognition; it may contain recognition errors]";
 /// Added to phrases of voice devices (`x-thread-id: auto`), whose screens are tiny.
-const DEVICE_PREFIX: &str = "[spoken through a voice device with a small text-only screen: answer in 1-5 short lines of plain text without Markdown; \
+const DEVICE_PREFIX: &str = "[spoken through a voice device with a small screen: answer in 1-5 short lines of plain text without Markdown; \
 send anything longer as a file or picture, it appears in the Telegram topic]";
 
 #[tokio::main]
@@ -128,6 +131,8 @@ async fn main() -> Result<()> {
         cfg.data_dir.display()
     );
 
+    assistant::close_interrupted(&app);
+
     // `/health` is open; `/v1/*` needs `Authorization: Bearer <EBBI_HTTP_KEY>` and is off while the key is empty.
     // `/` is the public landing page: static text only, nothing about the owner or the agent's state.
     let page = LANDING.replace("{{REPO_URL}}", &cfg.repo_url).replace("{{VERSION}}", VERSION);
@@ -140,6 +145,8 @@ async fn main() -> Result<()> {
         .route("/v1/ask", axum::routing::post(api_ask))
         .route("/v1/voice", axum::routing::post(api_voice))
         .route("/v1/speech", axum::routing::post(api_speech))
+        .route("/v1/apps/{name}", axum::routing::get(api_app_file))
+        .route("/v1/assistant", axum::routing::post(assistant::ask).get(assistant::list))
         // Settings Mini App opened from the bot's menu button; its API accepts only Telegram-signed
         // requests of the owner, see `settings.rs`.
         .route("/app", axum::routing::get(settings::page))
@@ -237,12 +244,15 @@ async fn api_run(app: &App, thread_id: i64, text: &str) -> String {
 
 /// One phrase of a voice device without topics, with an optional picture: the agent chooses the topic,
 /// the phrase and the answer are also posted there in Telegram.
-async fn device_turn(app: Arc<App>, spoken: String, picture: Option<Vec<u8>>) -> ApiReply {
+/// `screen` = the device shows pictures up to this width and height in pixels: those sent in this turn come back in `images`.
+async fn device_turn(app: Arc<App>, spoken: String, picture: Option<Vec<u8>>, screen: Option<(u32, u32)>) -> ApiReply {
     use axum::http::StatusCode;
     // A separate task: when the device drops the connection, the work still finishes and lands in Telegram.
     let work = tokio::spawn(async move {
         let words = if spoken.is_empty() { "(no words, only the picture: say briefly what is on it)" } else { &spoken };
-        let mut text = format!("{VOICE_PREFIX}\n{DEVICE_PREFIX}\n{words}");
+        let display = screen.map(|(w, h)| format!("[the device also shows pictures: what you send with `draw` or another picture tool in this turn appears on its screen, {w}x{h} px, \
+possibly in one colour. Draw for it: viewBox 0 0 {w} {h}, fill this shape and lay the scheme out along its longer side, few elements, thick lines, text of at least 1/18 of the width, no meaning carried by colour alone]\n")).unwrap_or_default();
+        let mut text = format!("{VOICE_PREFIX}\n{DEVICE_PREFIX}\n{display}{words}");
         let mut shown = Vec::new();
         let mut post = None;
         if let Some(bytes) = picture {
@@ -263,7 +273,8 @@ async fn device_turn(app: Arc<App>, spoken: String, picture: Option<Vec<u8>>) ->
             }
             post = Some((bytes, name, mime.to_string()));
         }
-        let ((chat, thread), answer) = app.agent.handle_routed(&text, shown).await;
+        let drawn = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let ((chat, thread), answer) = tools::FOR_DEVICE.scope(drawn.clone(), app.agent.handle_routed(&text, shown)).await;
         let topic = app.store.topic(chat, thread).map(|t| t.name).unwrap_or_default();
         // Silent: a phone notification could pop up on the device over the answer.
         let mut posts = Vec::new();
@@ -275,12 +286,32 @@ async fn device_turn(app: Arc<App>, spoken: String, picture: Option<Vec<u8>>) ->
         for text in posts {
             if let Err(e) = app.tg.send_silent(chat, thread, &text).await { eprintln!("voice post to {chat}/{thread}: {e}"); }
         }
-        json!({ "ok": true, "text": spoken, "answer": answer, "topic": topic, "thread_id": thread })
+        let mut reply = json!({ "ok": true, "text": spoken, "answer": answer, "topic": topic, "thread_id": thread });
+        if let Some(px) = screen {
+            let sent = std::mem::take(&mut *drawn.lock().unwrap());
+            let mut out = Vec::new();
+            for bytes in sent.into_iter().take(DEVICE_IMAGES) {
+                match images::for_screen(bytes, px).await {
+                    Ok(png) => out.push(images::encode_base64(&png)),
+                    Err(e) => eprintln!("picture for the device: {e}"),
+                }
+            }
+            reply["images"] = json!(out);
+        }
+        reply
     });
     match work.await {
         Ok(v) => (StatusCode::OK, axum::Json(v)),
         Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &format!("agent task failed: {e}")),
     }
+}
+
+/// Header `x-image-size`: the device shows pictures; `WIDTHxHEIGHT` in pixels, or one number for a square.
+fn screen_of(headers: &axum::http::HeaderMap) -> Option<(u32, u32)> {
+    let value = headers.get("x-image-size")?.to_str().ok()?.trim().to_ascii_lowercase();
+    let (w, h) = value.split_once('x').unwrap_or((value.as_str(), value.as_str()));
+    let side = |t: &str| t.trim().parse::<u32>().ok().map(|px| px.clamp(64, 2048));
+    Some((side(w)?, side(h)?))
 }
 
 /// `POST /v1/ask` with JSON `{"text": "...", "thread_id": 0}` → `{"ok": true, "answer": "..."}`.
@@ -299,7 +330,7 @@ async fn api_ask(
             Err(e) => return api_error(axum::http::StatusCode::BAD_REQUEST, &e.to_string()),
         };
         if text.is_empty() && picture.is_none() { return api_error(axum::http::StatusCode::BAD_REQUEST, "`text` and `image` are empty"); }
-        return device_turn(app, text.to_string(), picture).await;
+        return device_turn(app, text.to_string(), picture, screen_of(&headers)).await;
     }
     if text.is_empty() { return api_error(axum::http::StatusCode::BAD_REQUEST, "`text` is empty"); }
     let answer = api_run(&app, body["thread_id"].as_i64().unwrap_or(0), text).await;
@@ -332,7 +363,7 @@ async fn api_voice(
     if spoken.is_empty() {
         return (StatusCode::OK, axum::Json(json!({ "ok": true, "text": "", "answer": "" })));
     }
-    if auto { return device_turn(app, spoken, None).await; }
+    if auto { return device_turn(app, spoken, None, screen_of(&headers)).await; }
     let answer = api_run(&app, thread_id, &format!("{VOICE_PREFIX}\n{spoken}")).await;
     (StatusCode::OK, axum::Json(json!({ "ok": true, "text": spoken, "answer": answer })))
 }
@@ -351,6 +382,23 @@ fn speakable(text: &str) -> String {
             .join(" ")
     });
     lines.filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n").chars().take(SPEECH_LIMIT).collect()
+}
+
+/// `GET /v1/apps/<file>`: a file from `<data>/apps`, so that a device app can update itself. Needs the key like the rest of `/v1`.
+async fn api_app_file(
+    axum::extract::State(app): axum::extract::State<Arc<App>>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> axum::response::Response {
+    use axum::{http::{StatusCode, header}, response::IntoResponse};
+    if let Err(e) = api_auth(&app, &headers) { return e.into_response(); }
+    // A plain file name only: no folders, no hidden files.
+    let plain = !name.starts_with('.') && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+    if !plain { return api_error(StatusCode::NOT_FOUND, "not found").into_response(); }
+    match tokio::fs::read(app.cfg.data_dir.join("apps").join(&name)).await {
+        Ok(bytes) => ([(header::CONTENT_TYPE, "application/octet-stream"), (header::CACHE_CONTROL, "no-store")], bytes).into_response(),
+        Err(_) => api_error(StatusCode::NOT_FOUND, "not found").into_response(),
+    }
 }
 
 /// `POST /v1/speech` with JSON `{"text": "..."}` → audio bytes. 204 when nothing is left to say.

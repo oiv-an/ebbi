@@ -32,7 +32,7 @@ const ABOUT_HINT: &str = "Detailed description, 3-6 sentences: the subject, what
 const SUB_AGENT_DENY: &[&str] = &[
     "agent_run", "recall", "task_add", "task_delete", "topic_create", "topic_update", "topic_send", "core_request", "browser_link",
     "mcp_call", "mcp_run", "mcp_add", "mcp_remove",
-    "send_image", "image_generate", "image_edit", "image_view", "send_file",
+    "draw", "send_image", "image_generate", "image_edit", "image_view", "send_file",
     "document_add", "document_send", "document_update", "document_delete", "document_reread",
 ];
 /// Built-in tools of the MCP sub-agent, next to the tools of the servers it was given.
@@ -56,7 +56,13 @@ const LAST_STEP: &str = "[system note: this is your last step. Do not call tools
 /// Rows returned by `documents_list`.
 const DOCUMENT_ROWS: usize = 150;
 /// Picture tools: they may return pictures to the model, so they run in `call_full`.
-const PICTURE_TOOLS: &[&str] = &["send_image", "image_generate", "image_edit", "image_view"];
+const PICTURE_TOOLS: &[&str] = &["draw", "send_image", "image_generate", "image_edit", "image_view"];
+tokio::task_local! {
+    /// Set while a voice device waits for the answer: pictures sent to the topic in this turn are collected for its screen.
+    pub static FOR_DEVICE: Arc<std::sync::Mutex<Vec<Vec<u8>>>>;
+}
+/// Largest SVG accepted by `draw`.
+const DRAW_LIMIT: usize = 400_000;
 /// Pictures in one Telegram album.
 const ALBUM_LIMIT: usize = 10;
 /// Larger pictures go as files: Telegram refuses photos over 10 MB.
@@ -345,6 +351,12 @@ impl Tools {
         v.push(ToolSpec::new("agent_run", "Hand a self-contained piece of work to a sub-agent with a fresh context: it has your file, database, search and external tools, works in its own loop and returns a result text. Use it for long or side work that would clutter this conversation, and call it several times in one round to run independent parts in parallel. The sub-agent does not see this conversation: put everything it needs into `task`.",
             obj(json!({ "task": { "type": "string", "description": "Full, self-contained instruction and the expected result" } }), &["task"])));
         let paths = json!({ "type": "array", "items": { "type": "string" }, "description": "Picture paths in the workspace (PNG, JPEG, WebP, GIF, SVG)" });
+        v.push(ToolSpec::new("draw", "Draw a picture yourself and send it to the current topic in one step: scheme, diagram, plan, technical drawing, chart, simple illustration. You write complete SVG code; it is rendered to PNG on white, sent, and shown to you. On a voice device with a screen the owner sees it there too. Set `viewBox`; use a sans-serif font, text of at least 1/30 of the width, dark lines on white; keep text inside its shapes and nothing overlapping. SVG does not wrap text: split it into `tspan` lines. The SVG is saved under `images/`: to change a drawing read it and call `draw` again.",
+            obj(json!({
+                "svg": { "type": "string", "description": "Complete SVG document: <svg xmlns=... viewBox=...>...</svg>" },
+                "caption": { "type": "string" },
+                "send": { "type": "boolean", "description": "default true; false = only show it to you, to check a complicated drawing first" }
+            }), &["svg"])));
         v.push(ToolSpec::new("send_image", "Send pictures from the workspace to the current topic: one as a photo, several (up to 10) as one album. SVG files are rendered to PNG. `as_file`: send without compression.",
             obj(json!({ "paths": paths, "caption": { "type": "string" }, "as_file": { "type": "boolean" } }), &["paths"])));
         v.push(ToolSpec::new("image_generate", "Draw a new picture with the image model the owner chose (photos, art, realistic or complex images). The result is saved under `images/` in the workspace, shown to you and sent to the current topic unless `send` is false. Write a detailed prompt in English.",
@@ -697,18 +709,40 @@ impl Tools {
     async fn deliver(&self, ctx: &CallContext, items: Vec<(Vec<u8>, String, String)>, caption: &str, as_file: bool) -> Result<()> {
         if ctx.chat_id == 0 { bail!("this run has no chat to send to"); }
         let as_file = as_file || items.iter().any(|(b, _, _)| b.len() > PHOTO_BYTES);
+        let device = FOR_DEVICE.try_with(Arc::clone).ok();
+        // Silent for a device: a phone notification could pop up on its screen over the answer.
+        let silent = device.is_some();
         self.tg.action(ctx.chat_id, ctx.thread_id, if as_file { "upload_document" } else { "upload_photo" }).await;
-        match self.tg.send_images(ctx.chat_id, ctx.thread_id, items.clone(), caption, as_file).await {
+        let sent = match self.tg.send_images(ctx.chat_id, ctx.thread_id, items.clone(), caption, as_file, silent).await {
             Err(e) if !as_file => {
                 eprintln!("{e}; sending as files");
-                self.tg.send_images(ctx.chat_id, ctx.thread_id, items, caption, true).await
+                self.tg.send_images(ctx.chat_id, ctx.thread_id, items.clone(), caption, true, silent).await
             }
             r => r,
-        }
+        };
+        if let (Ok(()), Some(d)) = (&sent, device) { d.lock().unwrap().extend(items.into_iter().map(|(bytes, _, _)| bytes)); }
+        sent
     }
 
     async fn pictures(&self, name: &str, args: &Value, ctx: &CallContext) -> Result<(String, Vec<Image>)> {
         let caption = args["caption"].as_str().unwrap_or("").trim();
+        if name == "draw" {
+            let svg = s(args, "svg")?.trim();
+            if svg.len() > DRAW_LIMIT { bail!("the SVG is too large ({} bytes, limit {DRAW_LIMIT})", svg.len()); }
+            let png = crate::images::svg_to_png(svg.as_bytes(), None)?;
+            let dir = self.cfg.workspace_dir().join("images");
+            tokio::fs::create_dir_all(&dir).await?;
+            let stem = format!("draw-{}", shot_id());
+            tokio::fs::write(dir.join(format!("{stem}.svg")), svg).await?;
+            let shown = crate::images::for_model(&png, "image/png").into_iter().collect();
+            let sent = if args["send"] == false { "not sent".to_string() } else {
+                match self.deliver(ctx, vec![(png, format!("{stem}.png"), "image/png".into())], caption, false).await {
+                    Ok(()) => "sent to the topic".to_string(),
+                    Err(e) => format!("NOT sent: {e}"),
+                }
+            };
+            return Ok((format!("saved: images/{stem}.svg; {sent}"), shown));
+        }
         if name == "send_image" || name == "image_view" {
             let paths = self.picture_paths(args)?;
             let mut items = Vec::new();
@@ -945,7 +979,7 @@ impl Tools {
                 }
                 let n = items.len();
                 self.tg.action(ctx.chat_id, ctx.thread_id, "upload_document").await;
-                self.tg.send_images(ctx.chat_id, ctx.thread_id, items, args["caption"].as_str().unwrap_or("").trim(), true).await?;
+                self.tg.send_images(ctx.chat_id, ctx.thread_id, items, args["caption"].as_str().unwrap_or("").trim(), true, false).await?;
                 Ok(format!("sent {n} file(s)"))
             }
             "documents_list" | "document_read" | "document_send" | "document_add" | "document_update" | "document_reread" | "document_delete" => {
