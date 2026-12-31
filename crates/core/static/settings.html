@@ -143,8 +143,35 @@
         color: var(--tg-theme-button-text-color, #fff);
         font: inherit;
       }
-      form.key button:disabled {
+      form.key button:disabled,
+      button.primary:disabled {
         opacity: 0.35;
+      }
+      input.field {
+        width: 100%;
+        padding: 8px 10px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--bg);
+        color: var(--text);
+        font: inherit;
+      }
+      input.check {
+        width: 18px;
+        height: 18px;
+        margin: 0;
+        accent-color: var(--accent);
+      }
+      button.primary {
+        padding: 8px 16px;
+        border: 0;
+        border-radius: 10px;
+        background: var(--accent);
+        color: var(--tg-theme-button-text-color, #fff);
+        font: inherit;
+      }
+      .ok-sub {
+        color: var(--ok);
       }
       .warn {
         color: var(--danger);
@@ -180,6 +207,8 @@
     <div id="root" hidden>
       <h2 id="h-models"></h2>
       <div class="card" id="models"></div>
+      <h2 id="h-mail"></h2>
+      <div class="card" id="mail"></div>
       <h2 id="h-mcp"></h2>
       <div class="card" id="mcp"></div>
       <h2 id="h-topics"></h2>
@@ -202,6 +231,12 @@
       const T = ru
         ? {
             models: "Модели",
+            mail: "Почта",
+            mailAddr: "Адрес",
+            mailName: "Имя",
+            mailUser: "Логин",
+            mailSame: "= адрес",
+            mailNotify: "Входящие в тему",
             topics: "Темы",
             mcp: "MCP-серверы",
             key: "Пароль",
@@ -228,10 +263,16 @@
           }
         : {
             models: "Models",
+            mail: "Email",
+            mailAddr: "Address",
+            mailName: "Name",
+            mailUser: "Login",
+            mailSame: "= address",
+            mailNotify: "Incoming to topic",
             topics: "Topics",
             mcp: "MCP servers",
-            key: "Key",
-            newKey: "New key",
+            key: "Password",
+            newKey: "New password",
             save: "Save",
             tools: "tools",
             wantsKey: "key needed",
@@ -411,6 +452,145 @@
         return row;
       }
 
+      function renderMail(box, m) {
+        m = m || {};
+        const nodes = [];
+        if (m.configured) {
+          const top = el("div", "row");
+          const info = el("div", "grow");
+          const title = m.name ? m.name + " <" + m.address + ">" : m.address;
+          const badge = m.from_app ? T.encrypted : ".env";
+          info.append(
+            el("div", "name", title),
+            el("div", "sub", "IMAP " + m.imap + " · SMTP " + m.smtp),
+            el("div", "sub ok-sub", "✓ " + badge),
+          );
+          top.append(info);
+          if (m.from_app) {
+            const del = el("button", "del", "✕");
+            del.type = "button";
+            del.onclick = async () => {
+              if (!(await ask(T.del + " «" + m.address + "»?"))) return;
+              del.disabled = true;
+              try {
+                const r = await api("mail/delete", {});
+                renderMail(box, r.mail);
+              } catch (e) {
+                del.disabled = false;
+                alertText(e.message);
+              }
+            };
+            top.append(del);
+          }
+          nodes.push(top);
+        }
+
+        const form = el("form");
+        function fieldRow(label, type, val, ph, ac) {
+          const row = el("div", "row");
+          row.append(el("div", "label name", label));
+          const inp = el("input", "field");
+          inp.type = type;
+          inp.value = val || "";
+          if (ph) inp.placeholder = ph;
+          if (ac) inp.autocomplete = ac;
+          if (type !== "password") {
+            inp.autocapitalize = "off";
+            inp.spellcheck = false;
+          }
+          const wrap = el("div", "grow");
+          wrap.append(inp);
+          row.append(wrap);
+          form.append(row);
+          return inp;
+        }
+
+        const fAddr = fieldRow(
+          T.mailAddr,
+          "email",
+          m.address,
+          "ebbi@example.com",
+          "off",
+        );
+        const fName = fieldRow(T.mailName, "text", m.name, "Ebbi", "off");
+        const fImap = fieldRow(
+          "IMAP",
+          "text",
+          m.imap,
+          "mail.example.com:993",
+          "off",
+        );
+        const fSmtp = fieldRow(
+          "SMTP",
+          "text",
+          m.smtp,
+          "mail.example.com:465",
+          "off",
+        );
+        const fUser = fieldRow(T.mailUser, "text", m.user, T.mailSame, "off");
+        const fPass = fieldRow(
+          T.key,
+          "password",
+          "",
+          m.from_app && m.has_password ? T.newKey : T.key,
+          "new-password",
+        );
+
+        const foot = el("div", "row");
+        const chkLabel = el("label", "grow name", "");
+        chkLabel.style.display = "flex";
+        chkLabel.style.alignItems = "center";
+        chkLabel.style.gap = "8px";
+        const fNotify = el("input", "check");
+        fNotify.type = "checkbox";
+        fNotify.checked = m.notify !== false;
+        chkLabel.append(fNotify, el("span", "name", T.mailNotify));
+
+        const save = el("button", "primary", T.save);
+        const needPass = !(m.from_app && m.has_password);
+        function syncBtn() {
+          save.disabled =
+            !fAddr.value.trim() ||
+            !fImap.value.trim() ||
+            (needPass && !fPass.value.trim());
+        }
+        for (const inp of [fAddr, fName, fImap, fSmtp, fUser, fPass])
+          inp.oninput = syncBtn;
+        fNotify.onchange = syncBtn;
+        syncBtn();
+
+        form.onsubmit = async (ev) => {
+          ev.preventDefault();
+          if (save.disabled) return;
+          save.disabled = true;
+          save.textContent = "…";
+          try {
+            const r = await api("mail", {
+              address: fAddr.value.trim(),
+              name: fName.value.trim(),
+              imap: fImap.value.trim(),
+              smtp: fSmtp.value.trim(),
+              user: fUser.value.trim(),
+              password: fPass.value,
+              notify: fNotify.checked,
+            });
+            renderMail(box, r.mail);
+            if (tg && tg.HapticFeedback)
+              tg.HapticFeedback.notificationOccurred("success");
+          } catch (e) {
+            save.textContent = T.save;
+            syncBtn();
+            if (tg && tg.HapticFeedback)
+              tg.HapticFeedback.notificationOccurred("error");
+            alertText(T[e.message] || e.message);
+          }
+        };
+        foot.append(chkLabel, save);
+        form.append(foot);
+        nodes.push(form);
+        box.replaceChildren(...nodes);
+      }
+
       function topicRow(t) {
         const row = el("div", "row");
         const info = el("div", "grow");
@@ -443,8 +623,10 @@
         try {
           const s = await api("state");
           document.getElementById("h-models").textContent = T.models;
+          document.getElementById("h-mail").textContent = T.mail;
           document.getElementById("h-topics").textContent = T.topics;
           document.getElementById("h-mcp").textContent = T.mcp;
+          renderMail(document.getElementById("mail"), s.mail);
           document.getElementById("mcp").replaceChildren(...s.mcp.map(mcpRow));
           document
             .getElementById("models")

@@ -31,7 +31,7 @@ const ABOUT_HINT: &str = "Detailed description, 3-6 sentences: the subject, what
 /// Tools a sub-agent never gets: it must not spawn further sub-agents, schedule work or write to the owner.
 const SUB_AGENT_DENY: &[&str] = &[
     "agent_run", "recall", "task_add", "task_delete", "topic_create", "topic_update", "topic_send", "core_request", "browser_link",
-    "mcp_call", "mcp_run", "mcp_add", "mcp_remove",
+    "mcp_call", "mcp_run", "mcp_add", "mcp_remove", "mail_send", "mail_move",
     "draw", "send_image", "image_generate", "image_edit", "image_view", "send_file",
     "document_add", "document_send", "document_update", "document_delete", "document_reread",
 ];
@@ -187,6 +187,7 @@ pub struct Tools {
     module_tools: Vec<(String, ToolSpec)>,
     /// Tools of MCP servers, named `mcp_<server>_<tool>`.
     mcp: Arc<Mcp>,
+    mail: Arc<crate::mail::Mail>,
     /// Short memory of the MCP sub-agent.
     scratch: crate::scratch::Scratch,
     docs: Arc<Docs>,
@@ -264,6 +265,7 @@ impl Tools {
             }
         }
         let mcp = Mcp::start(&cfg.mcp, store.clone(), crate::secret::Vault::new(&cfg.bot_token)?).await?;
+        let mail = crate::mail::Mail::new(cfg.clone(), store.clone(), tg.clone())?;
         let reports = cfg.workspace_dir().join(MCP_REPORTS_DIR);
         tokio::spawn(async move {
             loop {
@@ -272,7 +274,7 @@ impl Tools {
             }
         });
         let scratch = crate::scratch::Scratch::new(&cfg.redis_addr);
-        Ok(Self { cfg, store, llm, tg, http, module_tools, mcp, scratch, docs, archive })
+        Ok(Self { cfg, store, llm, tg, http, module_tools, mcp, mail, scratch, docs, archive })
     }
 
     /// The model for a job: the choice made in the settings app, or the one from the environment.
@@ -427,6 +429,7 @@ impl Tools {
             }), &["name", "url"])));
         v.push(ToolSpec::new("mcp_remove", "Disconnect and forget an MCP server added with `mcp_add`. Only when the owner asks.",
             obj(json!({ "name": { "type": "string" } }), &["name"])));
+        v.extend(self.mail.specs());
         v.extend(self.module_tools.iter().map(|(_, t)| t.clone()));
         v
     }
@@ -809,9 +812,18 @@ impl Tools {
         &self.mcp
     }
 
+    pub fn mail(&self) -> &crate::mail::Mail {
+        &self.mail
+    }
+
     /// Short list of the MCP servers, for the system prompt.
     pub fn mcp_overview(&self) -> String {
         self.mcp.overview()
+    }
+
+    /// Short note on the connected mailbox, for the system prompt.
+    pub fn mail_overview(&self) -> String {
+        self.mail.overview()
     }
 
     /// Clears the short memory of the MCP sub-agent for a topic.
@@ -1051,6 +1063,7 @@ impl Tools {
             "mcp_list" => Ok(self.mcp.describe()),
             "mcp_add" => self.mcp.add(s(args, "name")?, s(args, "url")?).await,
             "mcp_remove" => self.mcp.remove(s(args, "name")?).await,
+            name if crate::mail::Mail::handles(name) => self.mail.call(name, args).await,
             "core_request" => {
                 let text = s(args, "text")?.trim().to_string();
                 let path = self.cfg.requests_file();

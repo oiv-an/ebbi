@@ -141,7 +141,15 @@ pub async fn state(State(app): State<Arc<App>>, headers: HeaderMap) -> Response 
             "messages": app.store.message_count(t.chat_id, t.thread_id),
         }))
         .collect();
-    Json(json!({ "ok": true, "version": VERSION, "models": models, "available": available, "mcp": app.agent.mcp().rows(), "topics": topics })).into_response()
+    Json(json!({
+        "ok": true,
+        "version": VERSION,
+        "models": models,
+        "available": available,
+        "mcp": app.agent.mcp().rows(),
+        "mail": app.agent.mail().state(),
+        "topics": topics,
+    })).into_response()
 }
 
 /// `POST /app/api/model` with `{"role": "...", "model": "..."}`; an empty model returns to the default.
@@ -173,6 +181,24 @@ pub async fn delete_mcp(State(app): State<Arc<App>>, headers: HeaderMap, Json(bo
     if !owner(&app, &headers) { return refuse(); }
     match app.agent.mcp().remove(body["name"].as_str().unwrap_or("")).await {
         Ok(_) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => fail(StatusCode::BAD_REQUEST, &e.to_string()),
+    }
+}
+
+/// `POST /app/api/mail`: verifies IMAP + SMTP login and saves the mailbox with an AES-256-GCM encrypted password.
+pub async fn set_mail(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    if !owner(&app, &headers) { return refuse(); }
+    match app.agent.mail().configure(&body).await {
+        Ok(mail) => Json(json!({ "ok": true, "mail": mail })).into_response(),
+        Err(e) => fail(StatusCode::BAD_REQUEST, &e.to_string()),
+    }
+}
+
+/// `POST /app/api/mail/delete`: removes the mailbox stored by the app.
+pub async fn delete_mail(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if !owner(&app, &headers) { return refuse(); }
+    match app.agent.mail().disconnect().await {
+        Ok(mail) => Json(json!({ "ok": true, "mail": mail })).into_response(),
         Err(e) => fail(StatusCode::BAD_REQUEST, &e.to_string()),
     }
 }

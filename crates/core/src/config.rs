@@ -65,6 +65,22 @@ pub struct Config {
     /// Viewers (noVNC) of the browser containers inside the compose network, as (name, `http://host:port`).
     /// `EBBI_BROWSER_VIEW_URL` is one URL (named `browser`) or `name=url,...`; empty = no viewer.
     pub browser_views: Vec<(String, String)>,
+    /// Optional mailbox defaults from the environment (`EBBI_MAIL_*`); the settings app can set or override them.
+    pub mail: MailEnv,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MailEnv {
+    pub address: String,
+    pub name: String,
+    pub user: String,
+    pub password: String,
+    pub imap_host: String,
+    pub imap_port: u16,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    /// Seconds between background INBOX checks (`EBBI_MAIL_POLL_SECONDS`, default 60, 0 = off).
+    pub poll_seconds: u64,
 }
 
 /// Parses `EBBI_BROWSER_VIEW_URL`. The viewer is tunnelled as plain TCP inside the compose network,
@@ -199,6 +215,21 @@ impl Config {
                 .map(|v| v.trim_end_matches('/').to_string())
                 .unwrap_or_default(),
             browser_views: views,
+            mail: {
+                let address = var("EBBI_MAIL_ADDRESS").unwrap_or_default();
+                let imap_host = var("EBBI_MAIL_IMAP_HOST").unwrap_or_default();
+                MailEnv {
+                    user: var("EBBI_MAIL_USER").unwrap_or_else(|| address.clone()),
+                    name: var("EBBI_MAIL_NAME").unwrap_or_default(),
+                    password: var("EBBI_MAIL_PASSWORD").unwrap_or_default(),
+                    smtp_host: var("EBBI_MAIL_SMTP_HOST").unwrap_or_else(|| imap_host.clone()),
+                    imap_port: var("EBBI_MAIL_IMAP_PORT").and_then(|v| v.parse().ok()).unwrap_or(993),
+                    smtp_port: var("EBBI_MAIL_SMTP_PORT").and_then(|v| v.parse().ok()).unwrap_or(465),
+                    poll_seconds: var("EBBI_MAIL_POLL_SECONDS").and_then(|v| v.parse().ok()).unwrap_or(60),
+                    address,
+                    imap_host,
+                }
+            },
         })
     }
 

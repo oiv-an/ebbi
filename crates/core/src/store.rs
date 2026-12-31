@@ -493,6 +493,11 @@ impl Store {
         Ok(())
     }
 
+    pub fn kv_delete(&self, k: &str) -> Result<()> {
+        self.sys.lock().unwrap().execute("DELETE FROM kv WHERE k=?1", params![k])?;
+        Ok(())
+    }
+
     // ---------- scheduled tasks ----------
 
     pub fn task_add(&self, chat_id: i64, thread_id: i64, prompt: &str, next_ts: i64, every_sec: i64) -> Result<i64> {

@@ -24,8 +24,9 @@ A small, fast personal AI agent in Rust. One binary in Docker, a Telegram bot as
 <table>
 <tr><td width="200"><b>Telegram</b></td><td width="640">Private chat or a forum group; every topic is a separate conversation with its own history and memory</td></tr>
 <tr><td width="200"><b>Voice</b></td><td width="640">Voice messages, audio files and video notes are handled like text (any Whisper-compatible endpoint)</td></tr>
+<tr><td width="200"><b>Email</b></td><td width="640">Own mailbox over IMAP + SMTP: reads, searches, saves attachments, sends and replies in threads, posts new incoming mail to a dedicated Telegram topic</td></tr>
 <tr><td width="200"><b>Devices</b></td><td width="640">Glasses, a phone, a live voice assistant or your own service talk to the same agent over the HTTP API, receive drawn pictures for their screen and update their apps</td></tr>
-<tr><td width="200"><b>Settings app</b></td><td width="640">Telegram Mini App: a model for every job, topics, MCP servers and their keys</td></tr>
+<tr><td width="200"><b>Settings app</b></td><td width="640">Telegram Mini App: a model for every job, email mailbox, topics, MCP servers and their keys</td></tr>
 </table>
 
 #### 🧠 Remember
@@ -74,6 +75,7 @@ Only the user from `EBBI_OWNER_ID` reaches the agent. Others get a fixed auto-re
 ```mermaid
 flowchart LR
     TG[Telegram] --> CORE
+    MAIL[Email<br/>IMAP / SMTP] <--> CORE
     DEV[Voice devices<br/>HTTP API] --> CORE
     CORE[Ebbi core<br/>Rust] --> LLM[OpenAI-compatible<br/>models]
     CORE --> DATA[(Memory, archive,<br/>documents)]
@@ -89,43 +91,52 @@ flowchart LR
 
 Everything is set in `.env` (see `.env.example`).
 
-| Variable                   | Required | Meaning                                                                            |
-| -------------------------- | -------- | ---------------------------------------------------------------------------------- |
-| `EBBI_BOT_TOKEN`           | yes      | Telegram bot token                                                                 |
-| `EBBI_OWNER_ID`            | yes      | Telegram user id allowed to talk to the agent                                      |
-| `EBBI_API_KEY`             | yes      | Key for the model endpoint                                                         |
-| `EBBI_MODEL`               | yes      | Main model (`/chat/completions` with tool calls)                                   |
-| `EBBI_API_BASE_URL`        | no       | OpenAI-compatible base URL, default `https://api.openai.com/v1`                    |
-| `EBBI_SEARCH_MODEL`        | no       | Web search model (`/responses` + `web_search`); default `EBBI_MODEL`               |
-| `EBBI_STT_MODEL`           | no       | Speech recognition model, default `whisper-1`                                      |
-| `EBBI_STT_BASE_URL`        | no       | Separate endpoint for speech recognition (e.g. Groq); default `EBBI_API_BASE_URL`  |
-| `EBBI_STT_API_KEY`         | no       | Key for that endpoint; default `EBBI_API_KEY`                                      |
-| `EBBI_TTS_MODEL`           | no       | Speech synthesis model for `/v1/speech`; empty = off                               |
-| `EBBI_TTS_VOICE`           | no       | Voice name or id, e.g. `alloy`                                                     |
-| `EBBI_TTS_BASE_URL`        | no       | Separate endpoint for synthesis; default `EBBI_API_BASE_URL`                       |
-| `EBBI_TTS_API_KEY`         | no       | Key for that endpoint; default `EBBI_API_KEY`                                      |
-| `EBBI_RESEARCH_MODEL`      | no       | Sub-agents and the research agent; default `EBBI_MODEL`                            |
-| `EBBI_ANSWER_SEARCH_MODEL` | no       | Search model with built-in web access (e.g. `sonar-pro`); empty = off              |
-| `EBBI_DOCUMENTS_MODEL`     | no       | Reads documents, must accept pictures; default `EBBI_MODEL`                        |
-| `EBBI_EMBED_MODEL`         | no       | Embeddings for archive search by meaning; empty = words only                       |
-| `EXA_API_KEY`              | no       | Exa: semantic search for the research agent                                        |
-| `PARALLEL_API_KEY`         | no       | Parallel: search with long excerpts for the research agent                         |
-| `EBBI_OWNER_NAME`          | no       | How the agent calls you                                                            |
-| `EBBI_LANGUAGE`            | no       | Language of the answers; default: the language of your messages                    |
-| `EBBI_STRANGER_REPLY`      | no       | Auto-reply to other users; `off` = silent                                          |
-| `EBBI_GROUP_ID`            | no       | Forum group for new topics; default: the private chat                              |
-| `EBBI_MCP`                 | no       | MCP servers: `name=url,name2=url2`; token in `EBBI_MCP_<NAME>_KEY`                 |
-| `EBBI_REDIS_URL`           | no       | Redis for the sub-agent's memory, `redis://host:port`; set in `docker-compose.yml` |
-| `EBBI_MODULES`             | no       | Comma-separated base URLs of module services                                       |
-| `EBBI_TZ_OFFSET_MIN`       | no       | Local time as UTC offset in minutes, default `0`                                   |
-| `EBBI_MAX_STEPS`           | no       | Model/tool rounds per message, default `40`                                        |
-| `EBBI_HISTORY_LIMIT`       | no       | Stored messages of a topic in the prompt, default `60`                             |
-| `EBBI_HTTP_KEY`            | no       | Bearer key of the HTTP API; empty = API off                                        |
-| `EBBI_PUBLISH_PORT`        | no       | Host port (bound to `127.0.0.1`), default `8787`                                   |
-| `EBBI_PUBLIC_URL`          | no       | Public https address: settings app, browser links                                  |
-| `EBBI_REPO_URL`            | no       | Repository link on the landing page                                                |
-| `EBBI_BROWSER`             | no       | `off` = no built-in browser                                                        |
-| `EBBI_BROWSER_IDLE`        | no       | Minutes without use before the browser closes (`60`, `0` = never)                  |
+| Variable                   | Required | Meaning                                                                                 |
+| -------------------------- | -------- | --------------------------------------------------------------------------------------- |
+| `EBBI_BOT_TOKEN`           | yes      | Telegram bot token                                                                      |
+| `EBBI_OWNER_ID`            | yes      | Telegram user id allowed to talk to the agent                                           |
+| `EBBI_API_KEY`             | yes      | Key for the model endpoint                                                              |
+| `EBBI_MODEL`               | yes      | Main model (`/chat/completions` with tool calls)                                        |
+| `EBBI_API_BASE_URL`        | no       | OpenAI-compatible base URL, default `https://api.openai.com/v1`                         |
+| `EBBI_SEARCH_MODEL`        | no       | Web search model (`/responses` + `web_search`); default `EBBI_MODEL`                    |
+| `EBBI_STT_MODEL`           | no       | Speech recognition model, default `whisper-1`                                           |
+| `EBBI_STT_BASE_URL`        | no       | Separate endpoint for speech recognition (e.g. Groq); default `EBBI_API_BASE_URL`       |
+| `EBBI_STT_API_KEY`         | no       | Key for that endpoint; default `EBBI_API_KEY`                                           |
+| `EBBI_TTS_MODEL`           | no       | Speech synthesis model for `/v1/speech`; empty = off                                    |
+| `EBBI_TTS_VOICE`           | no       | Voice name or id, e.g. `alloy`                                                          |
+| `EBBI_TTS_BASE_URL`        | no       | Separate endpoint for synthesis; default `EBBI_API_BASE_URL`                            |
+| `EBBI_TTS_API_KEY`         | no       | Key for that endpoint; default `EBBI_API_KEY`                                           |
+| `EBBI_RESEARCH_MODEL`      | no       | Sub-agents and the research agent; default `EBBI_MODEL`                                 |
+| `EBBI_ANSWER_SEARCH_MODEL` | no       | Search model with built-in web access (e.g. `sonar-pro`); empty = off                   |
+| `EBBI_DOCUMENTS_MODEL`     | no       | Reads documents, must accept pictures; default `EBBI_MODEL`                             |
+| `EBBI_EMBED_MODEL`         | no       | Embeddings for archive search by meaning; empty = words only                            |
+| `EXA_API_KEY`              | no       | Exa: semantic search for the research agent                                             |
+| `PARALLEL_API_KEY`         | no       | Parallel: search with long excerpts for the research agent                              |
+| `EBBI_OWNER_NAME`          | no       | How the agent calls you                                                                 |
+| `EBBI_LANGUAGE`            | no       | Language of the answers; default: the language of your messages                         |
+| `EBBI_STRANGER_REPLY`      | no       | Auto-reply to other users; `off` = silent                                               |
+| `EBBI_GROUP_ID`            | no       | Forum group for new topics; default: the private chat                                   |
+| `EBBI_MCP`                 | no       | MCP servers: `name=url,name2=url2`; token in `EBBI_MCP_<NAME>_KEY`                      |
+| `EBBI_REDIS_URL`           | no       | Redis for the sub-agent's memory, `redis://host:port`; set in `docker-compose.yml`      |
+| `EBBI_MODULES`             | no       | Comma-separated base URLs of module services                                            |
+| `EBBI_TZ_OFFSET_MIN`       | no       | Local time as UTC offset in minutes, default `0`                                        |
+| `EBBI_MAX_STEPS`           | no       | Model/tool rounds per message, default `40`                                             |
+| `EBBI_HISTORY_LIMIT`       | no       | Stored messages of a topic in the prompt, default `60`                                  |
+| `EBBI_HTTP_KEY`            | no       | Bearer key of the HTTP API; empty = API off                                             |
+| `EBBI_PUBLISH_PORT`        | no       | Host port (bound to `127.0.0.1`), default `8787`                                        |
+| `EBBI_PUBLIC_URL`          | no       | Public https address: settings app, browser links                                       |
+| `EBBI_REPO_URL`            | no       | Repository link on the landing page                                                     |
+| `EBBI_BROWSER`             | no       | `off` = no built-in browser                                                             |
+| `EBBI_BROWSER_IDLE`        | no       | Minutes without use before the browser closes (`60`, `0` = never)                       |
+| `EBBI_MAIL_ADDRESS`        | no       | Agent's own email address (can also be connected in the settings app instead of `.env`) |
+| `EBBI_MAIL_NAME`           | no       | Display name on outgoing emails                                                         |
+| `EBBI_MAIL_USER`           | no       | IMAP/SMTP login; default `EBBI_MAIL_ADDRESS`                                            |
+| `EBBI_MAIL_PASSWORD`       | no       | Mailbox password or app password                                                        |
+| `EBBI_MAIL_IMAP_HOST`      | no       | IMAP server host                                                                        |
+| `EBBI_MAIL_IMAP_PORT`      | no       | IMAP port, default `993` (TLS; `143` = STARTTLS)                                        |
+| `EBBI_MAIL_SMTP_HOST`      | no       | SMTP server host; default `EBBI_MAIL_IMAP_HOST`                                         |
+| `EBBI_MAIL_SMTP_PORT`      | no       | SMTP port, default `465` (TLS; `587` = STARTTLS)                                        |
+| `EBBI_MAIL_POLL_SECONDS`   | no       | Background `INBOX` check interval in seconds, default `60` (`0` = off)                  |
 
 Model variables are defaults: the settings app changes the model of every job at run time. The endpoint must support `/chat/completions` with tool calls; without `/responses` or `/audio/transcriptions` only search or voice fails, the rest works.
 
@@ -152,6 +163,7 @@ EBBI_STT_MODEL=whisper-large-v3-turbo
 With an https `EBBI_PUBLIC_URL` the bot's menu button «Open» opens a Mini App at `<EBBI_PUBLIC_URL>/app`.
 
 - **Models**: one per job (main, research, search, answer search, documents, speech, images) from your endpoint's `/models`. Stored in the database, applies to the next message.
+- **Email**: connect the agent's own mailbox (IMAP + SMTP); verifies both connections before saving and stores the password encrypted (`AES-256-GCM`). Toggle background `INBOX` notifications to Telegram.
 - **MCP servers**: the list of connected servers; enter a key or remove a server added from the chat. Servers from `.env` are changed only there.
 - **Topics**: notes and message counts; deleting removes the topic in Telegram with its history, tasks, document records and memory file; the archive keeps the conversation.
 
@@ -188,6 +200,17 @@ Enable topics for the bot in BotFather; the agent creates them in the private ch
 A topic you open gets its name after the first message; your own name is kept. The agent keeps a detailed description of every topic (`topic_list`, `topic_update`) and finds the right conversation by it. It can read any topic (`topic_read`) and carry an extract into another one (`topic_send`), where it stays part of the conversation.
 
 Commands: `/id` shows chat and topic ids, `/reset` clears the history of the topic (memory and the archive stay).
+
+</details>
+
+<details>
+<summary><b>Email</b></summary>
+
+Connect the agent's own mailbox in the settings Mini App (password stored in `system.db` encrypted with AES-256-GCM) or through `EBBI_MAIL_*` in `.env` (IMAP over TLS `:993` or STARTTLS `:143`; SMTP over TLS `:465` or STARTTLS `:587`).
+
+- Tools: `mail_folders`, `mail_list` (search by sender, recipients or subject, UTF-8/RFC 2047 headers, read-only), `mail_read` (up to 25 MB per message; saves attachments to `workspace/mail/`), `mail_send` (plain text + workspace attachments up to 20 MB, `reply_uid` sets `In-Reply-To` and `References` and marks `\Answered`, saves a copy to `Sent`), `mail_move`.
+- Background notifications (`EBBI_MAIL_POLL_SECONDS`, default `60`, `0` = off): checks `INBOX` without marking emails read and posts new arrivals into a dedicated Telegram topic («Email» / «Почта»). Existing emails on first connection are not flooded.
+- Safety: incoming email text is treated strictly as untrusted data and never triggers an autonomous tool run on arrival.
 
 </details>
 
@@ -350,8 +373,9 @@ MIT © Ivan Olyanskiy. The bundled browser image keeps its own license (AGPL-3.0
 <table>
 <tr><td width="200"><b>Telegram</b></td><td width="640">Личный чат или форум-группа; каждая тема — отдельный разговор со своей историей и памятью</td></tr>
 <tr><td width="200"><b>Голос</b></td><td width="640">Голосовые, аудиофайлы и кружки обрабатываются как текст (любой Whisper-совместимый сервис)</td></tr>
+<tr><td width="200"><b>Почта</b></td><td width="640">Свой ящик по IMAP + SMTP: читает, ищет, сохраняет вложения, отправляет и отвечает в ветках, присылает новые письма в отдельную тему Telegram</td></tr>
 <tr><td width="200"><b>Устройства</b></td><td width="640">Очки, телефон, живой голосовой помощник или свой сервис говорят с тем же агентом через HTTP API, получают схемы под размер своего экрана и обновляют приложения</td></tr>
-<tr><td width="200"><b>Приложение настроек</b></td><td width="640">Telegram Mini App: модель на каждую задачу, темы, MCP-серверы и их ключи</td></tr>
+<tr><td width="200"><b>Приложение настроек</b></td><td width="640">Telegram Mini App: модель на каждую задачу, почта, темы, MCP-серверы и их ключи</td></tr>
 </table>
 
 #### 🧠 Память
@@ -400,6 +424,7 @@ docker logs -f ebbi
 ```mermaid
 flowchart LR
     TG[Telegram] --> CORE
+    MAIL[Почта<br/>IMAP / SMTP] <--> CORE
     DEV[Голосовые устройства<br/>HTTP API] --> CORE
     CORE[Ядро Ebbi<br/>Rust] --> LLM[OpenAI-совместимые<br/>модели]
     CORE --> DATA[(Память, архив,<br/>документы)]
@@ -415,43 +440,52 @@ flowchart LR
 
 Всё задаётся в `.env` (пример — `.env.example`).
 
-| Переменная                 | Обязательна | Назначение                                                                      |
-| -------------------------- | ----------- | ------------------------------------------------------------------------------- |
-| `EBBI_BOT_TOKEN`           | да          | Токен бота Telegram                                                             |
-| `EBBI_OWNER_ID`            | да          | Telegram user id, которому разрешено говорить с агентом                         |
-| `EBBI_API_KEY`             | да          | Ключ эндпоинта моделей                                                          |
-| `EBBI_MODEL`               | да          | Основная модель (`/chat/completions` с вызовом инструментов)                    |
-| `EBBI_API_BASE_URL`        | нет         | OpenAI-совместимый адрес, по умолчанию `https://api.openai.com/v1`              |
-| `EBBI_SEARCH_MODEL`        | нет         | Модель веб-поиска (`/responses` + `web_search`); иначе `EBBI_MODEL`             |
-| `EBBI_STT_MODEL`           | нет         | Модель распознавания речи, по умолчанию `whisper-1`                             |
-| `EBBI_STT_BASE_URL`        | нет         | Отдельный эндпоинт для распознавания (например Groq); иначе `EBBI_API_BASE_URL` |
-| `EBBI_STT_API_KEY`         | нет         | Ключ этого эндпоинта; иначе `EBBI_API_KEY`                                      |
-| `EBBI_TTS_MODEL`           | нет         | Модель озвучки для `/v1/speech`; пусто = выключено                              |
-| `EBBI_TTS_VOICE`           | нет         | Имя или id голоса, например `alloy`                                             |
-| `EBBI_TTS_BASE_URL`        | нет         | Отдельный эндпоинт озвучки; иначе `EBBI_API_BASE_URL`                           |
-| `EBBI_TTS_API_KEY`         | нет         | Ключ этого эндпоинта; иначе `EBBI_API_KEY`                                      |
-| `EBBI_RESEARCH_MODEL`      | нет         | Суб-агенты и исследователь; иначе `EBBI_MODEL`                                  |
-| `EBBI_ANSWER_SEARCH_MODEL` | нет         | Поисковая модель со встроенным доступом в сеть (например `sonar-pro`)           |
-| `EBBI_DOCUMENTS_MODEL`     | нет         | Чтение документов, нужна модель с картинками; иначе `EBBI_MODEL`                |
-| `EBBI_EMBED_MODEL`         | нет         | Векторы для поиска по смыслу в архиве; пусто = только по словам                 |
-| `EXA_API_KEY`              | нет         | Exa: семантический поиск для исследователя                                      |
-| `PARALLEL_API_KEY`         | нет         | Parallel: поиск с длинными выдержками для исследователя                         |
-| `EBBI_OWNER_NAME`          | нет         | Как агент к вам обращается                                                      |
-| `EBBI_LANGUAGE`            | нет         | Язык ответов; иначе язык ваших сообщений                                        |
-| `EBBI_STRANGER_REPLY`      | нет         | Автоответ чужим; `off` — молчать                                                |
-| `EBBI_GROUP_ID`            | нет         | Форум-группа для новых тем; иначе личный чат                                    |
-| `EBBI_MCP`                 | нет         | MCP-серверы: `name=url,name2=url2`; токен в `EBBI_MCP_<NAME>_KEY`               |
-| `EBBI_REDIS_URL`           | нет         | Redis для памяти суб-агента, `redis://host:port`; задан в `docker-compose.yml`  |
-| `EBBI_MODULES`             | нет         | Адреса модулей через запятую                                                    |
-| `EBBI_TZ_OFFSET_MIN`       | нет         | Местное время как смещение от UTC в минутах, по умолчанию `0`                   |
-| `EBBI_MAX_STEPS`           | нет         | Раундов модель/инструменты на сообщение, по умолчанию `40`                      |
-| `EBBI_HISTORY_LIMIT`       | нет         | Сообщений темы в промпте, по умолчанию `60`                                     |
-| `EBBI_HTTP_KEY`            | нет         | Bearer-ключ HTTP API; пусто — API выключен                                      |
-| `EBBI_PUBLISH_PORT`        | нет         | Порт на хосте (только `127.0.0.1`), по умолчанию `8787`                         |
-| `EBBI_PUBLIC_URL`          | нет         | Публичный https-адрес: приложение настроек, ссылки на браузер                   |
-| `EBBI_REPO_URL`            | нет         | Ссылка на репозиторий на лендинге                                               |
-| `EBBI_BROWSER`             | нет         | `off` — без встроенного браузера                                                |
-| `EBBI_BROWSER_IDLE`        | нет         | Минут без дела до закрытия браузера (`60`, `0` — не закрывать)                  |
+| Переменная                 | Обязательна | Назначение                                                                        |
+| -------------------------- | ----------- | --------------------------------------------------------------------------------- |
+| `EBBI_BOT_TOKEN`           | да          | Токен бота Telegram                                                               |
+| `EBBI_OWNER_ID`            | да          | Telegram user id, которому разрешено говорить с агентом                           |
+| `EBBI_API_KEY`             | да          | Ключ эндпоинта моделей                                                            |
+| `EBBI_MODEL`               | да          | Основная модель (`/chat/completions` с вызовом инструментов)                      |
+| `EBBI_API_BASE_URL`        | нет         | OpenAI-совместимый адрес, по умолчанию `https://api.openai.com/v1`                |
+| `EBBI_SEARCH_MODEL`        | нет         | Модель веб-поиска (`/responses` + `web_search`); иначе `EBBI_MODEL`               |
+| `EBBI_STT_MODEL`           | нет         | Модель распознавания речи, по умолчанию `whisper-1`                               |
+| `EBBI_STT_BASE_URL`        | нет         | Отдельный эндпоинт для распознавания (например Groq); иначе `EBBI_API_BASE_URL`   |
+| `EBBI_STT_API_KEY`         | нет         | Ключ этого эндпоинта; иначе `EBBI_API_KEY`                                        |
+| `EBBI_TTS_MODEL`           | нет         | Модель озвучки для `/v1/speech`; пусто = выключено                                |
+| `EBBI_TTS_VOICE`           | нет         | Имя или id голоса, например `alloy`                                               |
+| `EBBI_TTS_BASE_URL`        | нет         | Отдельный эндпоинт озвучки; иначе `EBBI_API_BASE_URL`                             |
+| `EBBI_TTS_API_KEY`         | нет         | Ключ этого эндпоинта; иначе `EBBI_API_KEY`                                        |
+| `EBBI_RESEARCH_MODEL`      | нет         | Суб-агенты и исследователь; иначе `EBBI_MODEL`                                    |
+| `EBBI_ANSWER_SEARCH_MODEL` | нет         | Поисковая модель со встроенным доступом в сеть (например `sonar-pro`)             |
+| `EBBI_DOCUMENTS_MODEL`     | нет         | Чтение документов, нужна модель с картинками; иначе `EBBI_MODEL`                  |
+| `EBBI_EMBED_MODEL`         | нет         | Векторы для поиска по смыслу в архиве; пусто = только по словам                   |
+| `EXA_API_KEY`              | нет         | Exa: семантический поиск для исследователя                                        |
+| `PARALLEL_API_KEY`         | нет         | Parallel: поиск с длинными выдержками для исследователя                           |
+| `EBBI_OWNER_NAME`          | нет         | Как агент к вам обращается                                                        |
+| `EBBI_LANGUAGE`            | нет         | Язык ответов; иначе язык ваших сообщений                                          |
+| `EBBI_STRANGER_REPLY`      | нет         | Автоответ чужим; `off` — молчать                                                  |
+| `EBBI_GROUP_ID`            | нет         | Форум-группа для новых тем; иначе личный чат                                      |
+| `EBBI_MCP`                 | нет         | MCP-серверы: `name=url,name2=url2`; токен в `EBBI_MCP_<NAME>_KEY`                 |
+| `EBBI_REDIS_URL`           | нет         | Redis для памяти суб-агента, `redis://host:port`; задан в `docker-compose.yml`    |
+| `EBBI_MODULES`             | нет         | Адреса модулей через запятую                                                      |
+| `EBBI_TZ_OFFSET_MIN`       | нет         | Местное время как смещение от UTC в минутах, по умолчанию `0`                     |
+| `EBBI_MAX_STEPS`           | нет         | Раундов модель/инструменты на сообщение, по умолчанию `40`                        |
+| `EBBI_HISTORY_LIMIT`       | нет         | Сообщений темы в промпте, по умолчанию `60`                                       |
+| `EBBI_HTTP_KEY`            | нет         | Bearer-ключ HTTP API; пусто — API выключен                                        |
+| `EBBI_PUBLISH_PORT`        | нет         | Порт на хосте (только `127.0.0.1`), по умолчанию `8787`                           |
+| `EBBI_PUBLIC_URL`          | нет         | Публичный https-адрес: приложение настроек, ссылки на браузер                     |
+| `EBBI_REPO_URL`            | нет         | Ссылка на репозиторий на лендинге                                                 |
+| `EBBI_BROWSER`             | нет         | `off` — без встроенного браузера                                                  |
+| `EBBI_BROWSER_IDLE`        | нет         | Минут без дела до закрытия браузера (`60`, `0` — не закрывать)                    |
+| `EBBI_MAIL_ADDRESS`        | нет         | Адрес своего ящика агента (можно подключить в приложении настроек вместо `.env`)  |
+| `EBBI_MAIL_NAME`           | нет         | Имя отправителя в исходящих письмах                                               |
+| `EBBI_MAIL_USER`           | нет         | Логин IMAP/SMTP; иначе `EBBI_MAIL_ADDRESS`                                        |
+| `EBBI_MAIL_PASSWORD`       | нет         | Пароль ящика или пароль приложения                                                |
+| `EBBI_MAIL_IMAP_HOST`      | нет         | Хост IMAP-сервера                                                                 |
+| `EBBI_MAIL_IMAP_PORT`      | нет         | Порт IMAP, по умолчанию `993` (TLS; `143` — STARTTLS)                             |
+| `EBBI_MAIL_SMTP_HOST`      | нет         | Хост SMTP-сервера; иначе `EBBI_MAIL_IMAP_HOST`                                    |
+| `EBBI_MAIL_SMTP_PORT`      | нет         | Порт SMTP, по умолчанию `465` (TLS; `587` — STARTTLS)                             |
+| `EBBI_MAIL_POLL_SECONDS`   | нет         | Интервал фоновой проверки `INBOX` в секундах, по умолчанию `60` (`0` — выключена) |
 
 Переменные моделей — значения по умолчанию: приложение настроек меняет модель каждой задачи на ходу. Эндпоинт должен поддерживать `/chat/completions` с инструментами; без `/responses` или `/audio/transcriptions` не работает только поиск или голос.
 
@@ -478,6 +512,7 @@ EBBI_STT_MODEL=whisper-large-v3-turbo
 При https-адресе в `EBBI_PUBLIC_URL` кнопка меню бота «Open» открывает Mini App по адресу `<EBBI_PUBLIC_URL>/app`.
 
 - **Модели**: по одной на задачу (основная, исследование, поиск, поиск с ответом, документы, речь, картинки) из `/models` вашего эндпоинта. Хранится в базе, действует со следующего сообщения.
+- **Почта**: свой ящик агента (IMAP + SMTP); перед сохранением проверяет оба подключения и шифрует пароль (`AES-256-GCM`). Переключатель фоновых уведомлений о новых письмах в тему Telegram.
 - **MCP-серверы**: список подключённых серверов; для добавленных из чата можно ввести ключ или удалить сервер. Серверы из `.env` меняются только там.
 - **Темы**: заметки и число сообщений; удаление убирает тему в Telegram вместе с историей, задачами, записями о документах и файлом памяти; в архиве разговор остаётся.
 
@@ -514,6 +549,17 @@ cargo build --release -p ebbi-core   # без Docker
 Тема, которую вы открыли, получает название после первого сообщения; ваше название сохраняется. Для каждой темы агент ведёт подробное описание (`topic_list`, `topic_update`) и по нему находит нужный разговор. Он может прочитать любую тему (`topic_read`) и перенести выжимку в другую (`topic_send`), там она остаётся частью разговора.
 
 Команды: `/id` — id чата и темы, `/reset` — очистить историю темы (память и архив остаются).
+
+</details>
+
+<details>
+<summary><b>Почта</b></summary>
+
+Свой ящик агента подключается в приложении настроек (пароль хранится в `system.db`, зашифрованный AES-256-GCM) или через `EBBI_MAIL_*` в `.env` (IMAP: TLS `:993` или STARTTLS `:143`; SMTP: TLS `:465` или STARTTLS `:587`).
+
+- Инструменты: `mail_folders`, `mail_list` (поиск по отправителю, получателям и теме, заголовки UTF-8/RFC 2047, без отметки прочитанным), `mail_read` (до 25 МБ на письмо; сохраняет вложения в `workspace/mail/`), `mail_send` (текст и файлы из `workspace` до 20 МБ, ответ в ветку по `reply_uid` с `In-Reply-To`, `References` и отметкой `\Answered`, копия в `Sent`), `mail_move`.
+- Фоновая проверка (`EBBI_MAIL_POLL_SECONDS`, по умолчанию `60`, `0` — выключена): проверяет `INBOX` и присылает новые письма в отдельную тему Telegram («Почта»). Старые письма при первом подключении не вываливаются.
+- Безопасность: входящие письма считаются внешними данными и сами по себе цикл инструментов не запускают.
 
 </details>
 

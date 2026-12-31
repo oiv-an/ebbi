@@ -6,6 +6,7 @@ mod config;
 mod documents;
 mod images;
 mod llm;
+mod mail;
 mod mcp;
 mod scratch;
 mod secret;
@@ -155,6 +156,8 @@ async fn main() -> Result<()> {
         .route("/app/api/model", axum::routing::post(settings::set_model))
         .route("/app/api/mcp/key", axum::routing::post(settings::set_mcp_key))
         .route("/app/api/mcp/delete", axum::routing::post(settings::delete_mcp))
+        .route("/app/api/mail", axum::routing::post(settings::set_mail))
+        .route("/app/api/mail/delete", axum::routing::post(settings::delete_mail))
         .route("/app/api/topic/delete", axum::routing::post(settings::delete_topic))
         // Browser viewer: one-time links made by the agent (`browser_link`), see `view.rs`.
         .route("/view/{token}", axum::routing::get(view::open_page).post(view::open))
