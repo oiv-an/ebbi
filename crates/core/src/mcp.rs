@@ -7,6 +7,7 @@ use ebbi_contract::ToolSpec;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 
+use crate::browser;
 use crate::config::McpServer;
 use crate::secret::Vault;
 use crate::store::Store;
@@ -59,6 +60,10 @@ struct Conn {
     tools: RwLock<Vec<McpTool>>,
     /// Why the last connection attempt failed; empty after a success.
     last_error: RwLock<String>,
+    /// The bundled browser: closed while nobody uses it, opened by the next call.
+    browser: bool,
+    /// Which start of the browser the session belongs to.
+    browser_start: RwLock<String>,
 }
 
 /// Client for MCP servers over Streamable HTTP (JSON-RPC in POST requests, answers as JSON or SSE).
@@ -76,14 +81,17 @@ pub struct Mcp {
 
 impl Conn {
     fn new(server: McpServer, added: bool) -> Arc<Self> {
+        let browser = !added && browser::manages(&server.url);
         Arc::new(Self {
             server, added, notes: RwLock::new(String::new()), session: RwLock::new(None),
             tools: RwLock::new(Vec::new()), last_error: RwLock::new(String::new()),
+            browser, browser_start: RwLock::new(String::new()),
         })
     }
 
+    /// A closed browser whose tools are known counts as up: the next call opens it, the background retry must not.
     fn up(&self) -> bool {
-        self.session.read().unwrap().is_some()
+        self.session.read().unwrap().is_some() || (self.browser && !self.tools.read().unwrap().is_empty())
     }
 
     /// The server refused the last connection for lack of a (valid) key.
@@ -445,6 +453,10 @@ impl Mcp {
     }
 
     async fn handshake(&self, c: &Conn) -> Result<usize> {
+        if c.browser {
+            let start = browser::wake().await?;
+            *c.browser_start.write().unwrap() = start;
+        }
         let (sid, init) = self.rpc(c, "initialize", json!({
             "protocolVersion": PROTOCOL,
             "capabilities": {},
@@ -506,7 +518,9 @@ impl Mcp {
     pub async fn call_full(&self, exposed: &str, args: &Value) -> Result<(String, Vec<Image>)> {
         let (conn, real) = self.find(exposed).ok_or_else(|| anyhow!("unknown MCP tool `{exposed}`"))?;
         let c = &*conn;
-        let down = c.session.read().unwrap().is_none();
+        // Opens the browser if it is closed; a session of an earlier start is gone.
+        let reopened = c.browser && browser::wake().await? != *c.browser_start.read().unwrap();
+        let down = reopened || c.session.read().unwrap().is_none();
         if down { self.connect(c).await.map_err(|e| anyhow!("MCP server `{}` is unavailable: {e}", c.server.name))?; }
         let params = json!({ "name": real, "arguments": if args.is_object() { args.clone() } else { json!({}) } });
         let result = match self.rpc(c, "tools/call", params.clone()).await {

@@ -133,10 +133,10 @@ impl Config {
         let mut views = browser_views();
         if bundled_browser() {
             if !mcp.iter().any(|s| s.name == BUNDLED) {
-                mcp.insert(0, McpServer { name: BUNDLED.into(), url: "http://127.0.0.1:9010/mcp".into(), token: String::new(), host: String::new() });
+                mcp.insert(0, McpServer { name: BUNDLED.into(), url: crate::browser::MCP_URL.into(), token: String::new(), host: String::new() });
             }
             if !views.iter().any(|(n, _)| n == BUNDLED) {
-                views.insert(0, (BUNDLED.into(), "http://127.0.0.1:6080".into()));
+                views.insert(0, (BUNDLED.into(), crate::browser::VIEW_URL.into()));
             }
         }
         // Any OpenAI-compatible endpoint.

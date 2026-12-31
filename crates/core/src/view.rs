@@ -16,7 +16,7 @@ use axum::response::{Html, IntoResponse, Response};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::store::Store;
-use crate::{App, time};
+use crate::{App, browser, time};
 
 /// A link must be opened within this many seconds.
 const TOKEN_TTL: i64 = 600;
@@ -113,6 +113,13 @@ pub async fn app_proxy(State(app): State<Arc<App>>, Path(path): Path<String>, re
     // The path goes into an upstream request line: plain file-name characters only.
     let plain = !path.contains("..") && path.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'));
     if !plain { return not_found(); }
+    // The bundled browser may be closed: opening the viewer opens it, the page loads when it is ready.
+    if browser::manages(&base) {
+        if let Err(e) = browser::wake().await {
+            eprintln!("viewer: {e}");
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
+    }
     let upgrade = req.headers().get(header::UPGRADE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
     if upgrade { return tunnel(app, sid, base, &path, req).await; }
     if req.method() != Method::GET { return StatusCode::METHOD_NOT_ALLOWED.into_response(); }
@@ -178,6 +185,7 @@ async fn tunnel(app: Arc<App>, sid: String, base: String, path: &str, mut req: R
     };
     let Some(accept) = field("sec-websocket-accept") else { return bad_gateway("no accept key from upstream") };
 
+    let managed = browser::manages(&base);
     tokio::spawn(async move {
         let Ok(client) = upgraded.await else { return };
         let mut client = hyper_util::rt::TokioIo::new(client);
@@ -187,7 +195,11 @@ async fn tunnel(app: Arc<App>, sid: String, base: String, path: &str, mut req: R
         loop {
             tokio::select! {
                 _ = &mut copy => break,
-                _ = check.tick() => if live(&app.store, KV_SESSION, &sid).is_none() { break },
+                _ = check.tick() => {
+                    if live(&app.store, KV_SESSION, &sid).is_none() { break }
+                    // While someone watches, the browser is in use.
+                    if managed { let _ = browser::touch(); }
+                }
             }
         }
         eprintln!("viewer: connection closed");

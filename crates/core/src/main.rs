@@ -1,6 +1,7 @@
 mod agent;
 mod archive;
 mod assistant;
+mod browser;
 mod config;
 mod documents;
 mod images;

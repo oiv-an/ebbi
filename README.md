@@ -42,7 +42,7 @@ A small, fast personal AI agent in Rust. One binary in Docker, a Telegram bot as
 <table>
 <tr><td width="200"><b>Agent loop</b></td><td width="640">Calls tools as many times as the task needs, then answers</td></tr>
 <tr><td width="200"><b>Search and research</b></td><td width="640">Quick answers with sources, or a cross-checked report from several search engines</td></tr>
-<tr><td width="200"><b>Browser</b></td><td width="640">Built into the image; sends screenshots, a one-time link lets you watch and take over</td></tr>
+<tr><td width="200"><b>Browser</b></td><td width="640">Built into the image; runs only while it is needed, sends screenshots, a one-time link lets you watch and take over</td></tr>
 <tr><td width="200"><b>Sub-agents</b></td><td width="640">Side work in a fresh context, several in parallel; the one working with MCP servers remembers its search for an hour</td></tr>
 <tr><td width="200"><b>Scheduler</b></td><td width="640">Sets reminders and recurring tasks for itself</td></tr>
 <tr><td width="200"><b>Pictures and files</b></td><td width="640">Draws schemes, plans and charts itself and sends them at once, also to a device's screen; takes photos and albums, generates and edits pictures, sends reports as files</td></tr>
@@ -125,6 +125,7 @@ Everything is set in `.env` (see `.env.example`).
 | `EBBI_PUBLIC_URL`          | no       | Public https address: settings app, browser links                                  |
 | `EBBI_REPO_URL`            | no       | Repository link on the landing page                                                |
 | `EBBI_BROWSER`             | no       | `off` = no built-in browser                                                        |
+| `EBBI_BROWSER_IDLE`        | no       | Minutes without use before the browser closes (`60`, `0` = never)                  |
 
 Model variables are defaults: the settings app changes the model of every job at run time. The endpoint must support `/chat/completions` with tool calls; without `/responses` or `/audio/transcriptions` only search or voice fails, the rest works.
 
@@ -233,6 +234,7 @@ Both use `EBBI_RESEARCH_MODEL`.
 The image is built on [BrowserOS neo](https://github.com/browseros-ai/BrowserOS) (AGPL-3.0-or-later, `ghcr.io/browseros-ai/neo`) and wired in automatically as the MCP server `browser`.
 
 - MCP (9010) and viewer (6080) listen inside the container only.
+- Closes after an hour without use (`EBBI_BROWSER_IDLE`, minutes) and frees its memory; the next request or viewer link opens it again. Open tabs are not kept.
 - Profile and cookies: volume `neo-data`. The browser gets none of the agent's keys.
 - `EBBI_BROWSER=off`, `EBBI_BROWSER_SCREEN` (default `1280x800`), `EBBI_NEO_VERSION` (default `latest`).
 - `browser_link` (needs `EBBI_PUBLIC_URL`): `<EBBI_PUBLIC_URL>/view/<token>`, opens once within 10 minutes, session up to 2 hours. The reverse proxy must pass WebSocket upgrades.
@@ -366,7 +368,7 @@ MIT © Ivan Olyanskiy. The bundled browser image keeps its own license (AGPL-3.0
 <table>
 <tr><td width="200"><b>Цикл агента</b></td><td width="640">Вызывает инструменты столько раз, сколько нужно задаче, потом отвечает</td></tr>
 <tr><td width="200"><b>Поиск и исследования</b></td><td width="640">Быстрый ответ с источниками или отчёт с перекрёстной проверкой по нескольким поисковикам</td></tr>
-<tr><td width="200"><b>Браузер</b></td><td width="640">Встроен в образ; присылает скриншоты, по одноразовой ссылке можно посмотреть и взять управление</td></tr>
+<tr><td width="200"><b>Браузер</b></td><td width="640">Встроен в образ; работает, только когда нужен, присылает скриншоты, по одноразовой ссылке можно посмотреть и взять управление</td></tr>
 <tr><td width="200"><b>Суб-агенты</b></td><td width="640">Побочная работа в чистом контексте, несколько параллельно; тот, что работает с MCP-серверами, помнит свой поиск час</td></tr>
 <tr><td width="200"><b>Планировщик</b></td><td width="640">Сам ставит себе напоминания и повторяющиеся задачи</td></tr>
 <tr><td width="200"><b>Картинки и файлы</b></td><td width="640">Сам рисует схемы, чертежи и графики и сразу присылает, в том числе на экран устройства; принимает фото и альбомы, генерирует и редактирует картинки, присылает отчёты файлами</td></tr>
@@ -449,6 +451,7 @@ flowchart LR
 | `EBBI_PUBLIC_URL`          | нет         | Публичный https-адрес: приложение настроек, ссылки на браузер                   |
 | `EBBI_REPO_URL`            | нет         | Ссылка на репозиторий на лендинге                                               |
 | `EBBI_BROWSER`             | нет         | `off` — без встроенного браузера                                                |
+| `EBBI_BROWSER_IDLE`        | нет         | Минут без дела до закрытия браузера (`60`, `0` — не закрывать)                  |
 
 Переменные моделей — значения по умолчанию: приложение настроек меняет модель каждой задачи на ходу. Эндпоинт должен поддерживать `/chat/completions` с инструментами; без `/responses` или `/audio/transcriptions` не работает только поиск или голос.
 
@@ -557,6 +560,7 @@ cargo build --release -p ebbi-core   # без Docker
 Образ собран на [BrowserOS neo](https://github.com/browseros-ai/BrowserOS) (AGPL-3.0-or-later, `ghcr.io/browseros-ai/neo`) и подключается сам как MCP-сервер `browser`.
 
 - MCP (9010) и просмотр (6080) слушают только внутри контейнера.
+- Закрывается через час без дела (`EBBI_BROWSER_IDLE`, минуты) и освобождает память; следующий запрос или ссылка на просмотр открывает его снова. Открытые вкладки не сохраняются.
 - Профиль и куки: том `neo-data`. Ключи агента браузер не получает.
 - `EBBI_BROWSER=off`, `EBBI_BROWSER_SCREEN` (по умолчанию `1280x800`), `EBBI_NEO_VERSION` (по умолчанию `latest`).
 - `browser_link` (нужен `EBBI_PUBLIC_URL`): `<EBBI_PUBLIC_URL>/view/<token>`, открывается один раз в течение 10 минут, сессия до 2 часов. Обратный прокси должен пропускать WebSocket.
